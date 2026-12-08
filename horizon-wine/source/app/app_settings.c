@@ -307,6 +307,13 @@ static const struct app_setting_def defs[APP_SET_COUNT] =
                "правого стика открывает её в любой программе при любом значении." ),
         { NULL, NULL } },
 
+    [APP_SET_CONTROLLER_VIBRATION] = { APP_SET_CONTROLLER_VIBRATION, APP_GROUP_INPUT, APP_TYPE_SWITCH, "controller-vibration", NULL, "controller-vibration", 0, NULL, 1, 2, OFF_ON,
+        EN_RU( "Controller vibration", "Вибрация контроллера" ),
+        EN_RU( "Forwards XInput rumble from the program to Switch HD Rumble (Joy-Con and Pro Controller).",
+               "Передаёт вибрацию XInput из программы на вибромоторы Switch (Joy-Con и Pro Controller)." ),
+        EN_RU( "Off disables controller vibration for the program while keeping XInput connected.",
+               "Выключено — отключает вибрацию контроллера, сохраняя работу XInput." ) },
+
     [APP_SET_DEVELOPER] = { APP_SET_DEVELOPER, APP_GROUP_DIAGNOSTICS, APP_TYPE_SWITCH, NULL, NULL, "developer-mode", 0, NULL, 0, 2, OFF_ON,
         EN_RU( "Developer mode", "Режим разработчика" ),
         EN_RU( "All diagnostics behind one switch: the Diagnostics page of the main menu, detailed logs of "

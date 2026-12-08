@@ -55,6 +55,7 @@ static pthread_mutex_t present_lock = PTHREAD_MUTEX_INITIALIZER;
 #include "../../horizon-wine/source/lsfg.h"
 #endif
 #ifdef __SWITCH__
+#include "../../horizon-wine/source/native_heap.h"
 #include "../../horizon-wine/source/osk.h"
 #endif
 
@@ -396,6 +397,27 @@ static void nx_memory_note_alloc( VkDeviceSize size, BOOL imported )
 static BOOL nx_memory_log_failure(void)
 {
     return __atomic_add_fetch( &nx_memory_failure_logs, 1, __ATOMIC_RELAXED ) <= 32;
+}
+
+static VkDeviceSize nx_vulkan_host_reserve;
+
+void wine_nx_vulkan_set_host_reserve( unsigned int mib )
+{
+    nx_vulkan_host_reserve = (VkDeviceSize)mib * 1048576;
+}
+
+static BOOL nx_vulkan_preserve_host_memory( VkDeviceSize size )
+{
+    VkDeviceSize available;
+
+    if (!nx_vulkan_host_reserve || size < 64 * UINT64_C(1048576)) return FALSE;
+    available = wine_nx_native_heap_free_exact();
+    if (available >= nx_vulkan_host_reserve && size <= available - nx_vulkan_host_reserve) return FALSE;
+    if (nx_memory_log_failure())
+        nx_vk_trace( "[NXVK] host reserve declined %llu MiB; free=%llu MiB reserve=%llu MiB",
+                     (unsigned long long)(size >> 20), (unsigned long long)(available >> 20),
+                     (unsigned long long)(nx_vulkan_host_reserve >> 20) );
+    return TRUE;
 }
 
 static BOOL nx_driver_maps_preferred(void)
@@ -1335,6 +1357,8 @@ static VkResult win32u_vkAllocateMemory( VkDevice client_device, const VkMemoryA
 #ifdef __SWITCH__
     host_import_retry = !export_info && !import_win32 && !pointer_info && physical_device->external_memory_align &&
                         (mem_flags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) && nx_can_import_fragmented_memory( alloc_info );
+    if (host_import_retry && nx_vulkan_preserve_host_memory( alloc_info->allocationSize ))
+        return VK_ERROR_OUT_OF_HOST_MEMORY;
 #endif
     if (!native_shared_request && physical_device->external_memory_align &&
         (mem_flags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) && !pointer_info &&

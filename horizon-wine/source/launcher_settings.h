@@ -238,10 +238,10 @@ static inline int launcher_dxvk_config( const struct launcher_settings *settings
      * managed Direct3D 9 texture does the same sooner. A game's own dxvk.conf,
      * which goes after these lines, can say otherwise. */
     length = snprintf( out, size, "dxgi.syncInterval = %d\nd3d9.presentInterval = %d\n"
-                       "d3d9.maxAvailableMemory = 1024\ndxgi.maxDeviceMemory = 1024\n"
+                       "d3d9.maxAvailableMemory = 512\ndxgi.maxDeviceMemory = 768\n"
                        "d3d9.evictManagedOnUnlock = True\n"
-                       /* Two shader compiler threads and pipelines compiled in the
-                        * background: what the console was tuned to before the fork. */
+                       /* Two shader compiler threads and graphics pipeline library
+                        * keep shader compilation asynchronous instead of freezing on draw calls. */
                        "dxvk.numCompilerThreads = 2\ndxvk.enableGraphicsPipelineLibrary = True\n",
                        !!settings->vsync, !!settings->vsync );
     if (length < 0 || (size_t)length >= size) return 0;

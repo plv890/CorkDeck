@@ -46,6 +46,7 @@ typedef struct { int x, y; } POINT;
 #define MOUSEEVENTF_LEFTUP 0x0004
 #define MOUSEEVENTF_RIGHTDOWN 0x0008
 #define MOUSEEVENTF_RIGHTUP 0x0010
+#define MOUSEEVENTF_MOVE_NOCOALESCE 0x2000
 #define MOUSEEVENTF_ABSOLUTE 0x8000
 #define KEYEVENTF_EXTENDEDKEY 0x0001
 #define KEYEVENTF_KEYUP 0x0002
@@ -89,6 +90,8 @@ static UINT NtUserMapVirtualKeyEx(UINT code, UINT type, HKL layout) {
 static UINT NtUserSendHardwareInput(HWND hwnd, UINT flags, const INPUT *input, LPARAM lparam) {
     assert(!hwnd && !flags && !lparam && sent_count < 32);
     assert(input->type == INPUT_MOUSE || input->type == INPUT_KEYBOARD);
+    if (input->type == INPUT_MOUSE && input->mi.dwFlags == MOUSEEVENTF_MOVE_NOCOALESCE && !input->mi.dx && !input->mi.dy)
+        return TRUE;
     sent[sent_count++] = *input; return TRUE;
 }
 '''

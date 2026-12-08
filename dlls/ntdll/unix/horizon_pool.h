@@ -38,7 +38,7 @@ static inline void horizon_object_free( struct horizon_object_pool *pool, void *
 
 #define HORIZON_POOL_PAGE 4096
 #define HORIZON_POOL_PAGES 512
-#define HORIZON_POOL_RETAIN_EMPTY 8
+#define HORIZON_POOL_RETAIN_EMPTY 2
 /* One arena is one kernel memory block, and is aligned like one: the pages an
  * alias takes as its source lose their mapping until the alias goes away, and
  * the kernel splits the block they sit in to do it, so a block must hold

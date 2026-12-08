@@ -38,6 +38,25 @@ WINE_DEFAULT_DEBUG_CHANNEL(reg);
 /* maximum length of a value name in bytes (without terminating null) */
 #define MAX_VALUE_LENGTH (16383 * sizeof(WCHAR))
 
+#ifdef __SWITCH__
+extern void wine_nx_steam_start_trace( const char *, unsigned int, unsigned int,
+                                     unsigned int, unsigned int ) __attribute__((weak));
+
+static int steam_trace_name_ends_with( const UNICODE_STRING *name, const char *suffix )
+{
+    size_t chars = name->Length / sizeof(WCHAR), len = strlen( suffix ), i;
+
+    if (chars < len) return 0;
+    for (i = 0; i < len; ++i)
+    {
+        WCHAR ch = name->Buffer[chars - len + i];
+        if (ch >= 'A' && ch <= 'Z') ch += 'a' - 'A';
+        if (ch != suffix[i]) return 0;
+    }
+    return chars == len || name->Buffer[chars - len - 1] == '\\';
+}
+#endif
+
 
 NTSTATUS open_hkcu_key( const char *path, HANDLE *key )
 {
@@ -156,6 +175,10 @@ NTSTATUS WINAPI NtOpenKeyEx( HANDLE *key, ACCESS_MASK access, const OBJECT_ATTRI
     }
     SERVER_END_REQ;
     TRACE("<- %p\n", *key);
+#ifdef __SWITCH__
+    if (wine_nx_steam_start_trace && steam_trace_name_ends_with( attr->ObjectName, "activeprocess" ))
+        wine_nx_steam_start_trace( "open-ActiveProcess", HandleToULong(*key), access, options, ret );
+#endif
     return ret;
 }
 
@@ -553,6 +576,16 @@ NTSTATUS WINAPI NtQueryValueKey( HANDLE handle, const UNICODE_STRING *name,
         }
     }
     SERVER_END_REQ;
+#ifdef __SWITCH__
+    if (wine_nx_steam_start_trace)
+    {
+        const char *op = NULL;
+        if (name->Length == 3 * sizeof(WCHAR) && steam_trace_name_ends_with( name, "pid" )) op = "query-pid";
+        else if (steam_trace_name_ends_with( name, "steamclientdll64" )) op = "query-SteamClientDll64";
+        else if (steam_trace_name_ends_with( name, "steamclientdll" )) op = "query-SteamClientDll";
+        if (op) wine_nx_steam_start_trace( op, HandleToULong(handle), info_class, length, ret );
+    }
+#endif
     return ret;
 }
 

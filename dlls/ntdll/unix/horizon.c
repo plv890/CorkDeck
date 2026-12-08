@@ -506,6 +506,8 @@ struct horizon_fd_queue
 #define HORIZON_REQ_OPEN_SEMAPHORE 43
 #define HORIZON_REQ_CREATE_FILE 44
 #define HORIZON_REQ_OPEN_FILE_OBJECT 45
+#define HORIZON_REQ_LOCK_FILE 53
+#define HORIZON_REQ_UNLOCK_FILE 54
 #define HORIZON_REQ_GET_HANDLE_UNIX_NAME 47
 #define HORIZON_REQ_GET_HANDLE_FD 48
 #define HORIZON_REQ_RECV_SOCKET 55
@@ -650,6 +652,9 @@ struct horizon_fd_queue
 #define HORIZON_STATUS_USER_APC 0x000000c0u
 #define HORIZON_STATUS_TIMEOUT 0x00000102u
 #define HORIZON_STATUS_PENDING 0x00000103u
+#define HORIZON_STATUS_FILE_LOCK_CONFLICT 0xc0000054u
+#define HORIZON_STATUS_NOT_LOCKED 0xc000002au
+#define HORIZON_STATUS_INVALID_DEVICE_REQUEST 0xc0000010u
 #define HORIZON_STATUS_UNSUCCESSFUL 0xc0000001u
 #define HORIZON_STATUS_BUFFER_OVERFLOW 0x80000005u
 #define HORIZON_STATUS_BUFFER_TOO_SMALL 0xc0000023u
@@ -1379,6 +1384,31 @@ struct horizon_set_fd_eof_info_request
     struct horizon_server_request_header header;
     unsigned int handle;
     unsigned long long eof;
+};
+
+struct horizon_lock_file_request
+{
+    struct horizon_server_request_header header;
+    unsigned int handle;
+    unsigned long long offset;
+    unsigned long long count;
+    int shared;
+    int wait;
+};
+
+struct horizon_lock_file_reply
+{
+    struct horizon_server_reply_header header;
+    unsigned int handle;
+    int overlapped;
+};
+
+struct horizon_unlock_file_request
+{
+    struct horizon_server_request_header header;
+    unsigned int handle;
+    unsigned long long offset;
+    unsigned long long count;
 };
 
 struct horizon_get_handle_unix_name_request
@@ -4752,11 +4782,127 @@ static void horizon_server_unlink_timer_locked( struct horizon_server_object *ti
         }
 }
 
+/* Byte-range locks, server/fd.c's: held by a file object, on the file its
+ * path names, and gone with the object. CorkDeck runs one process, so they
+ * only have to hold between the program's own handles. Under
+ * horizon_server_objects_mutex. */
+struct horizon_file_lock
+{
+    struct horizon_file_lock *next;
+    struct horizon_server_object *owner;
+    unsigned long long start, end;  /* end 0: to the end of every file */
+    int shared;
+};
+static struct horizon_file_lock *horizon_file_locks;
+
+static int horizon_file_locks_overlap( const struct horizon_file_lock *lock,
+                                       unsigned long long start, unsigned long long end )
+{
+    if (lock->end && start >= lock->end) return 0;
+    if (end && lock->start >= end) return 0;
+    return 1;
+}
+
+static int horizon_file_lock_same_file( const struct horizon_server_object *a, const struct horizon_server_object *b )
+{
+    return a == b || (a->file_name && b->file_name && !strcasecmp( a->file_name, b->file_name ));
+}
+
+static void horizon_file_locks_release_locked( struct horizon_server_object *owner )
+{
+    struct horizon_file_lock **ptr = &horizon_file_locks, *lock;
+
+    while ((lock = *ptr))
+    {
+        if (lock->owner != owner) { ptr = &lock->next; continue; }
+        *ptr = lock->next;
+        free( lock );
+    }
+}
+
+static int horizon_server_handle_lock_file( struct horizon_server_connection *connection,
+                                            const unsigned char *message )
+{
+    const struct horizon_lock_file_request *request = (const void *)message;
+    unsigned long long start = request->offset, end = request->offset + request->count;
+    struct horizon_lock_file_reply reply = {0};
+    struct horizon_server_handle_entry *entry;
+    struct horizon_file_lock *lock;
+    struct horizon_server_object *object;
+
+    pthread_mutex_lock( &horizon_server_objects_mutex );
+    entry = horizon_server_find_handle_locked( request->handle );
+    if (!entry) reply.header.error = HORIZON_STATUS_INVALID_HANDLE;
+    else if (entry->object->type != HORIZON_SERVER_OBJECT_FILE) reply.header.error = HORIZON_STATUS_OBJECT_TYPE_MISMATCH;
+    else if (entry->object->file_is_dir || !entry->object->file_name)
+        reply.header.error = HORIZON_STATUS_INVALID_DEVICE_REQUEST;  /* not a regular file */
+    else if (end && end < start) reply.header.error = HORIZON_STATUS_INVALID_PARAMETER;
+    else
+    {
+        object = entry->object;
+        for (lock = horizon_file_locks; lock; lock = lock->next)
+        {
+            if (!horizon_file_lock_same_file( lock->owner, object ) ||
+                !horizon_file_locks_overlap( lock, start, end )) continue;
+            if (request->shared && (lock->shared || lock->owner == object)) continue;
+            /* No object to wait on: STATUS_PENDING with no handle has the
+             * client sleep and ask again, as for a Unix lock conflict. */
+            reply.header.error = request->wait ? HORIZON_STATUS_PENDING : HORIZON_STATUS_FILE_LOCK_CONFLICT;
+            break;
+        }
+        if (!lock)
+        {
+            if (!(lock = calloc( 1, sizeof(*lock) ))) reply.header.error = HORIZON_STATUS_NO_MEMORY;
+            else
+            {
+                lock->owner = object;
+                lock->start = start;
+                lock->end = end;
+                lock->shared = request->shared;
+                lock->next = horizon_file_locks;
+                horizon_file_locks = lock;
+            }
+        }
+    }
+    pthread_mutex_unlock( &horizon_server_objects_mutex );
+    return horizon_server_write_reply( connection->reply_fd, &reply, sizeof(reply), NULL, 0 );
+}
+
+static int horizon_server_handle_unlock_file( struct horizon_server_connection *connection,
+                                              const unsigned char *message )
+{
+    const struct horizon_unlock_file_request *request = (const void *)message;
+    unsigned long long start = request->offset, end = request->offset + request->count;
+    struct horizon_server_handle_entry *entry;
+    struct horizon_file_lock **ptr, *lock;
+    unsigned int status = HORIZON_STATUS_NOT_LOCKED;
+
+    pthread_mutex_lock( &horizon_server_objects_mutex );
+    entry = horizon_server_find_handle_locked( request->handle );
+    if (!entry) status = HORIZON_STATUS_INVALID_HANDLE;
+    else if (entry->object->type != HORIZON_SERVER_OBJECT_FILE) status = HORIZON_STATUS_OBJECT_TYPE_MISMATCH;
+    else
+    {
+        /* the exact range this object locked */
+        for (ptr = &horizon_file_locks; (lock = *ptr); ptr = &lock->next)
+        {
+            if (lock->owner != entry->object || lock->start != start || lock->end != end) continue;
+            *ptr = lock->next;
+            free( lock );
+            status = HORIZON_STATUS_SUCCESS;
+            break;
+        }
+    }
+    pthread_mutex_unlock( &horizon_server_objects_mutex );
+    return horizon_server_write_status( connection->reply_fd, status );
+}
+
 /* Callers hold horizon_server_objects_mutex. */
 static void horizon_server_free_object( struct horizon_server_object *object )
 {
     if (!object) return;
     if (object == horizon_primary_token) horizon_primary_token = NULL;
+    if (object->type == HORIZON_SERVER_OBJECT_FILE) horizon_file_locks_release_locked( object );
     if (object->type == HORIZON_SERVER_OBJECT_TIMER) horizon_server_unlink_timer_locked( object );
     if (object->type == HORIZON_SERVER_OBJECT_THREAD)
     {
@@ -13196,15 +13342,26 @@ static unsigned int horizon_sock_ioctl_poll( unsigned int handle, const unsigned
     }
 
     if (timeout == 0x7fffffffffffffffLL) timeout_ms = -1;
-    else if (timeout <= 0)
+    else if (timeout < 0)
     {
-        long long ms = (-timeout) / 10000;
+        unsigned long long ticks = (unsigned long long)(-(timeout + 1)) + 1;
+        unsigned long long ms = (ticks + 9999) / 10000;
         timeout_ms = ms > 0x7fffffff ? 0x7fffffff : (int)ms;
+    }
+    else if (timeout == 0)
+    {
+        timeout_ms = 0;
     }
     else
     {
-        horizon_trace( "[server] AFD_POLL absolute timeout %lld not supported, polling once\n", timeout );
-        timeout_ms = 0;
+        LARGE_INTEGER now;
+        NtQuerySystemTime( &now );
+        if (now.QuadPart >= timeout) timeout_ms = 0;
+        else
+        {
+            unsigned long long ms = ((unsigned long long)(timeout - now.QuadPart) + 9999) / 10000;
+            timeout_ms = ms > 0x7fffffff ? 0x7fffffff : (int)ms;
+        }
     }
 
     while ((ret = poll( pfds, count, timeout_ms )) == -1 && errno == EINTR) {}
@@ -16548,6 +16705,12 @@ static void *horizon_server_thread( void *param )
         case HORIZON_REQ_SET_FD_EOF_INFO:
             status = horizon_server_handle_set_fd_eof_info( connection, message );
             break;
+        case HORIZON_REQ_LOCK_FILE:
+            status = horizon_server_handle_lock_file( connection, message );
+            break;
+        case HORIZON_REQ_UNLOCK_FILE:
+            status = horizon_server_handle_unlock_file( connection, message );
+            break;
         case HORIZON_REQ_SET_FD_DISP_INFO:
             status = horizon_server_handle_set_fd_disp_info( connection, message );
             break;
@@ -16928,8 +17091,8 @@ __attribute__((weak)) NTSTATUS virtual_handle_fault( struct thread_data *data, E
  * libnx invokes this handler after svcReturnFromException, on its exception
  * stack, so unwinding to an active user-mode setjmp does not strand a kernel
  * exception. Native Wine faults retain the existing handling path. */
-extern BOOL wine_nx_box64_handle_fault( ULONG_PTR address, ULONG access, ULONG_PTR pc,
-                                        const unsigned long long *x ) __attribute__((weak));
+extern BOOL wine_nx_box64_handle_fault( ULONG_PTR address, ULONG access,
+                                        const ARM64_NT_CONTEXT *context ) __attribute__((weak));
 /* Dynarec builds: the x86 instruction and registers behind a pc in translated code. */
 extern int wine_nx_box64_describe_native_pc( ULONG_PTR pc, const unsigned long long *x,
                                              char *buf, size_t size ) __attribute__((weak));
@@ -17031,6 +17194,9 @@ static BOOL horizon_transient_page_fault( ThreadExceptionDump *ctx )
 #endif
 
 __thread int horizon_suspend_pending;
+
+#if defined(__aarch64__)
+#endif
 
 #ifdef WINE_NX_SWAP_POC
 extern int wine_nx_swap_fault( uint64_t address, uint32_t esr ) __attribute__((weak));
@@ -17242,13 +17408,15 @@ unhandled_exception:
         if (wine_nx_box64_describe_native_pc &&
             wine_nx_box64_describe_native_pc( ctx->pc.x, x, buf, sizeof(buf) ))
             wine_nx_runtime_trace( buf );
-        /* ESR.FnV invalidates FAR. Never consume instruction aborts or faults
-         * outside the active interpreter's 32-bit guest address space. */
-        /* A guest's data abort goes back to it as an access violation, with
-         * whether it wrote (ESR ISS.WnR) and the registers it was in. */
+        /* ESR.FnV invalidates FAR. Only data aborts enter the guest fault boundary. */
         if ((exception_class == 0x24 || exception_class == 0x25) && !(esr & (1u << 10)) &&
             wine_nx_box64_handle_fault)
-            wine_nx_box64_handle_fault( (ULONG_PTR)ctx->far.x, (esr >> 6) & 1, ctx->pc.x, x );
+        {
+            ARM64_NT_CONTEXT context;
+
+            horizon_exception_context( ctx, &context );
+            wine_nx_box64_handle_fault( (ULONG_PTR)ctx->far.x, (esr >> 6) & 1, &context );
+        }
         snprintf( buf, sizeof(buf), "[EXC] unhandled status=0x%08x; parking thread", (unsigned)status );
         wine_nx_runtime_trace( buf );
         /* Park rather than returning: libnx's exception_returnentry would

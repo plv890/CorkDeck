@@ -15,9 +15,9 @@ Under the interface are [Wine](https://www.winehq.org), the [FEX](https://github
 
 CorkDeck is experimental. Some games run, many do not yet, and performance depends heavily on the game. Please read [what has actually been checked](docs/COMPATIBILITY.md) before you expect a particular title to work.
 
-## CorkDeck 0.5
+## CorkDeck 0.5a
 
-CorkDeck 0.5 adds a Valve Steam client launch option for more owned x86 and x64 Windows games, updates the optional Atmosphère boot components to 1.12.2, and adds a language setting for individual programs. Compatibility varies by game and available memory. See the [0.5 release notes](docs/RELEASE-0.5.md) for the changes and [known limits](docs/COMPATIBILITY.md) for title-specific results.
+CorkDeck 0.5a builds on 0.5 with on-demand backing for large anonymous `SEC_RESERVE` reservations (Issue #6), significant general memory and shader RAM cache optimizations, XInput controller vibration (Switch HD Rumble) with global and per-title settings, and upstream Autorun audio, runtime, and Box64 fixes. See the [0.5a release notes](docs/RELEASE-0.5a.md) for the changes and [known limits](docs/COMPATIBILITY.md) for title-specific results.
 
 ## Screenshots
 
@@ -34,7 +34,7 @@ Fallout 3 (Steam version) at its main menu on a Nintendo Switch, started from Co
 
 ## Download and install
 
-1. Download **`CorkDeck-0.5.zip`** from [Releases](https://github.com/plv890/CorkDeck/releases/latest). The "Source code" archives on that page are for developers; the installable package is the ZIP named CorkDeck.
+1. Download **`CorkDeck-0.5a.zip`** from [Releases](https://github.com/plv890/CorkDeck/releases/latest). The "Source code" archives on that page are for developers; the installable package is the ZIP named CorkDeck.
 2. Extract it and copy the `switch` folder to the root of the SD card.
 3. Open the Homebrew Menu over a game (hold **R** while starting one), start `wine-nx-runtime` and follow First set-up. It adds a CorkDeck entry to the HOME menu and downloads the Windows components.
 

@@ -332,6 +332,82 @@ static void check_committed(void)
     assert( host_pages_live == 0 );
 }
 
+/* SEC_RESERVE sections allocate backing pages on demand: a 4.5 GiB reservation
+ * (as ReXGlue creates) takes no backing pages until ranges are mapped or
+ * written, overlapping views share the same on-demand pages, and refused maps
+ * roll back freshly allocated backing. */
+static void check_reserve_on_demand(void)
+{
+    const unsigned long long big_size = 0x120010000ULL;
+    struct horizon_memfile *file = horizon_memfile_alloc( big_size, 1, &test_ops );
+    unsigned char *v1 = host_reserve( 4 * P ), *v2 = host_reserve( 4 * P ), *hi = host_reserve( 2 * P );
+    unsigned char buf[64];
+    unsigned long long range_size;
+    int committed;
+
+    assert( file && host_pages_live == 0 );
+    assert( !horizon_memfile_committed_range( file, 0, big_size, 0, &range_size, &committed ) &&
+            !committed && range_size == big_size );
+
+    /* Reading an unbacked range returns zeroes without allocating backing. */
+    memset( buf, 0xaa, sizeof(buf) );
+    assert( horizon_memfile_pread( file, (char *)buf, sizeof(buf), 0x100000000ULL ) == sizeof(buf) );
+    for (size_t i = 0; i < sizeof(buf); i++) assert( buf[i] == 0 );
+    assert( host_pages_live == 0 );
+
+    /* Refused anchor on fresh SEC_RESERVE pages rolls back backing allocation. */
+    host_fail_anchor = 1;
+    assert( horizon_memfile_map( file, v1, 0, 2 * P ) == -1 && errno == ENOMEM );
+    assert( host_pages_live == 0 && !host_live_anchors() && !file->anchors );
+    host_fail_anchor = 0;
+
+    /* Map pages 1-4 in v1 and overlapping pages 3-6 in v2. */
+    assert( !horizon_memfile_map( file, v1, 1 * P, 4 * P ) );
+    assert( host_pages_live == 1 && host_live_anchors() == 1 );
+    fill( v1, 1 * P, 4 * P, 7 );
+
+    assert( !horizon_memfile_map( file, v2, 3 * P, 4 * P ) );
+    assert( host_pages_live == 2 && host_live_anchors() == 2 );
+    assert( holds( v2, 3 * P, 2 * P, 7 ) );
+    v2[5] = 0x99;
+    assert( v1[2 * P + 5] == 0x99 );
+
+    /* Map 2 pages above 4 GiB. */
+    assert( !horizon_memfile_map( file, hi, 0x100000000ULL, 2 * P ) );
+    assert( host_pages_live == 3 );
+    memcpy( hi, "above4g", 7 );
+    assert( horizon_memfile_pread( file, (char *)buf, 7, 0x100000000ULL ) == 7 && !memcmp( buf, "above4g", 7 ) );
+
+    /* Committed bitmap works across byte boundaries and above 4 GiB. */
+    assert( !horizon_memfile_add_committed( file, 0, big_size, 0x100000000ULL, 2 * P ) );
+    assert( !horizon_memfile_committed_range( file, 0, big_size, 0, &range_size, &committed ) &&
+            !committed && range_size == 0x100000000ULL );
+    assert( !horizon_memfile_committed_range( file, 0, big_size, 0x100000000ULL, &range_size, &committed ) &&
+            committed && range_size == 2 * P );
+
+    /* Unmap all views; data persists in extents and is freed on unref. */
+    assert( !horizon_memfile_alias( file, v1, 1 * P, 4 * P, 0 ) );
+    horizon_memfile_use( file, 1 * P, 4 * P, -1 );
+    assert( !horizon_memfile_alias( file, v2, 3 * P, 4 * P, 0 ) );
+    horizon_memfile_use( file, 3 * P, 4 * P, -1 );
+    assert( !horizon_memfile_alias( file, hi, 0x100000000ULL, 2 * P, 0 ) );
+    horizon_memfile_use( file, 0x100000000ULL, 2 * P, -1 );
+    assert( !host_live_anchors() && host_pages_live == 3 );
+
+    /* Data survives unanchoring and pwrite allocates on demand. */
+    assert( horizon_memfile_pread( file, (char *)buf, 7, 0x100000000ULL ) == 7 && !memcmp( buf, "above4g", 7 ) );
+    assert( horizon_memfile_pwrite( file, "sparse", 6, 0x80000000ULL ) == 6 );
+    assert( host_pages_live == 4 );
+    assert( horizon_memfile_pread( file, (char *)buf, 6, 0x80000000ULL ) == 6 && !memcmp( buf, "sparse", 6 ) );
+
+    horizon_memfile_unref( file );
+    assert( host_pages_live == 0 );
+
+    munmap( v1, 4 * P );
+    munmap( v2, 4 * P );
+    munmap( hi, 2 * P );
+}
+
 int main(void)
 {
     check_flags();
@@ -339,7 +415,8 @@ int main(void)
     check_refusals();
     check_descriptor();
     check_committed();
+    check_reserve_on_demand();
     printf( "Section memory (%zu KiB pages): flags, overlapping views, close before unmap, split ranges, anchor release, "
-            "refused kernel calls, offsets against the shared position and committed ranges passed\n", P / 1024 );
+            "refused kernel calls, offsets against the shared position, committed ranges and on-demand SEC_RESERVE passed\n", P / 1024 );
     return 0;
 }

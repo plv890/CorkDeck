@@ -182,10 +182,35 @@ static void pending_wait_report(void)
     for(i=0;i<count;i++) wine_nx_runtime_trace(lines[i]);
 }
 
+/* Role-based Mesa worker scheduling:
+ *   disk$  (shader disk-cache writers) -> core 3, priority 63 (lowest; never preempts game)
+ *   shader/comp (background compilers) -> preferred core 3, priority 61 (yields to game at 59)
+ *   gl/vk/other active GPU workers     -> keep default core spread (index % 4) & priority 59 */
+static void mesa_worker_role( const char *name, unsigned int index, int minimum_priority,
+                              s32 *preferred, s32 *target_priority )
+{
+    *target_priority = -1;
+    if (name && !strncmp( name, "disk$", 5 ))
+    {
+        *preferred = 3;
+        *target_priority = 63;
+    }
+    else if (name && (!strncmp( name, "shader", 6 ) || !strncmp( name, "comp", 4 )))
+    {
+        *preferred = 3;
+        *target_priority = minimum_priority ? 63 : 61;
+    }
+    else
+    {
+        *preferred = minimum_priority ? 3 : (s32)(index % 4);
+        if (minimum_priority) *target_priority = 63;
+    }
+}
+
 int wine_nx_mesa_worker_start( const char *name, unsigned int index, int minimum_priority )
 {
     Handle handle = threadGetCurHandle();
-    s32 old_priority = -1, preferred = minimum_priority ? 3 : index % 4;
+    s32 old_priority = -1, preferred = 3, target_priority = -1;
     u64 mask = 0;
     Result rc;
     char line[192];
@@ -193,15 +218,16 @@ int wine_nx_mesa_worker_start( const char *name, unsigned int index, int minimum
 
     if (worker_policy != 4 || R_FAILED(svcGetInfo(&mask, InfoType_CoreMask, CUR_PROCESS_HANDLE, 0)) ||
         (mask & 15) != 15) return 0;
-    if (minimum_priority)
+    mesa_worker_role( name, index, minimum_priority, &preferred, &target_priority );
+    if (target_priority >= 0)
     {
         if (R_FAILED(svcGetThreadPriority(&old_priority, handle)) ||
-            R_FAILED(svcSetThreadPriority(handle, 63))) return 0;
+            R_FAILED(svcSetThreadPriority(handle, target_priority))) return 0;
     }
     rc = __real_svcSetThreadCoreMask(handle, preferred, 15);
     if (R_FAILED(rc))
     {
-        if (minimum_priority) svcSetThreadPriority(handle, old_priority);
+        if (target_priority >= 0) svcSetThreadPriority(handle, old_priority);
         return 0;
     }
     pthread_mutex_lock(&mesa_mutex);

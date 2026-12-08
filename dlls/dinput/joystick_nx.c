@@ -21,8 +21,10 @@
 static INIT_ONCE init_once = INIT_ONCE_STATIC_INIT;
 static BOOL nx_backend;
 static const GUID instance_guid = {0x4e580000,0x4155,0x544f,{0x52,0x55,0x4e,0,0,0,0,1}};
+static const GUID hid_class_guid = {0x745a17a0,0x74d3,0x11d0,{0xb6,0xfe,0x00,0xa0,0xc9,0x0f,0x57,0xda}};
 static const WCHAR controller_name[] = L"Controller (Xbox 360 for Windows)";
 static const WCHAR device_key[] = L"System\\CurrentControlSet\\Enum\\HID\\VID_045E&PID_028E&IG_00\\AUTORUN";
+static const WCHAR device_path[] = L"\\\\?\\hid#vid_045e&pid_028e&ig_00#7&0&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}";
 
 struct nx_joystick
 {
@@ -225,6 +227,13 @@ static HRESULT nx_get_property( IDirectInputDevice8W *iface, DWORD property, DIP
     case (DWORD_PTR)DIPROP_PRODUCTNAME:
         lstrcpyW( ((DIPROPSTRING *)header)->wsz, controller_name );
         return DI_OK;
+    case (DWORD_PTR)DIPROP_GUIDANDPATH:
+    {
+        DIPROPGUIDANDPATH *value = (DIPROPGUIDANDPATH *)header;
+        value->guidClass = hid_class_guid;
+        lstrcpynW( value->wszPath, device_path, MAX_PATH );
+        return DI_OK;
+    }
     }
     return DIERR_UNSUPPORTED;
 }

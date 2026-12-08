@@ -58,6 +58,7 @@ static void horizon_server_unlink_timer_locked(struct horizon_server_object *o) 
 static unsigned long long horizon_get_system_affinity_mask(void) { return 7; }
 static long long horizon_server_now(void) { return 12345; }
 static void horizon_reg_release(int *registry, void *key) { (void)registry; (void)key; assert(0); }
+static void horizon_file_locks_release_locked(struct horizon_server_object *o) { (void)o; }
 struct horizon_obj_locator { unsigned long long id, offset; };
 struct horizon_queue_shm { unsigned wake_bits, changed_bits, wake_mask, changed_mask; };
 struct horizon_shared_object { unsigned long long id; struct { struct horizon_queue_shm queue; } shm; };

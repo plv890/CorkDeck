@@ -70,6 +70,8 @@ static void horizon_get_address_space_limits(void **start, void **limit)
 { *start = (void *)0x200000; *limit = (void *)host_limit; }
 static void nx_vk_trace(const char *format, ...) { (void)format; }
 static BOOL nx_memory_log_failure(void) { return TRUE; }
+static size_t host_free, free_queries;
+static size_t wine_nx_native_heap_free_exact(void) { ++free_queries; return host_free; }
 static BOOL eager, last_allocation_eager;
 static BOOL horizon_set_eager_anonymous_mappings(BOOL enabled)
 {
@@ -139,7 +141,10 @@ static VkResult host_allocate(VkDevice d, const VkMemoryAllocateInfo *info,
 }
 '''
 
-for marker in ('static BOOL nx_uses_32bit_address_space(',
+fixture += 'static VkDeviceSize nx_vulkan_host_reserve;\n'
+for marker in ('void wine_nx_vulkan_set_host_reserve(',
+               'static BOOL nx_vulkan_preserve_host_memory(',
+               'static BOOL nx_uses_32bit_address_space(',
                'static BOOL nx_driver_maps_preferred(',
                'static BOOL nx_can_import_fragmented_memory(',
                'static VkResult import_external_host_memory(',
@@ -176,6 +181,15 @@ fixture += r'''
 int main(int argc, char **argv)
 {
     assert(argc == 2);
+    const VkDeviceSize mib = UINT64_C(1048576);
+    assert(!nx_vulkan_preserve_host_memory(256 * mib) && !free_queries);
+    wine_nx_vulkan_set_host_reserve(192);
+    assert(!nx_vulkan_preserve_host_memory(32 * mib) && !free_queries);
+    host_free = 256 * mib;
+    assert(nx_vulkan_preserve_host_memory(128 * mib));
+    assert(!nx_vulkan_preserve_host_memory(64 * mib));
+    host_free = 63 * mib;
+    assert(nx_vulkan_preserve_host_memory(64 * mib));
     host_limit = strtoull(argv[1], NULL, 0);
     physical.external_memory_align = 4096;
     physical.memory_properties.memoryTypeCount = 1;

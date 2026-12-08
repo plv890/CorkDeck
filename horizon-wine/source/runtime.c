@@ -373,20 +373,21 @@ static void *log_flusher( void *arg )
         if (ticks % 10 == 0)
         {
             /* The hot shader copies give way before the program runs out: they
-             * go under 192 MB free and come back over 320 MB. */
+             * go under 96 MB free and come back over 144 MB (and OOM paths also
+             * call wine_nx_shader_ram_reclaim directly). */
             static int low;
             struct mallinfo heap = mallinfo();
             extern char *fake_heap_start, *fake_heap_end;
             unsigned long long size = (unsigned long long)(fake_heap_end - fake_heap_start);
             unsigned long long left = heap.fordblks + (size > heap.arena ? size - heap.arena : 0);
 
-            if (!low && left < (192ull << 20))
+            if (!low && left < (96ull << 20))
             {
                 low = 1;
                 wine_nx_shader_ram_pressure( 1 );
                 log_line( "[SHADER-RAM] %llu MB free: hot copies dropped until memory is back", left >> 20 );
             }
-            else if (low && left > (320ull << 20))
+            else if (low && left > (144ull << 20))
             {
                 low = 0;
                 wine_nx_shader_ram_pressure( 0 );
@@ -2365,6 +2366,24 @@ static HANDLE runtime_open_std_file( const char *path, ACCESS_MASK access, ULONG
 static int runtime_engine_active;
 static char runtime_engine_ntdll[1100];
 static char runtime_engine_client[256];
+static unsigned int steam_start_trace_budget;
+
+/* Optional, bounded diagnostics for the Steam launch path. The call sites
+ * supply registry names from a fixed list, handles and status codes only. */
+void wine_nx_steam_start_trace( const char *event, unsigned int first, unsigned int second,
+                              unsigned int third, unsigned int status )
+{
+    unsigned int remaining = __atomic_load_n( &steam_start_trace_budget, __ATOMIC_RELAXED );
+    while (remaining)
+    {
+        if (!__atomic_compare_exchange_n( &steam_start_trace_budget, &remaining, remaining - 1,
+                                          1, __ATOMIC_RELAXED, __ATOMIC_RELAXED )) continue;
+        log_line( "[STEAM START TRACE] %s a=%08x b=%08x c=%08x status=%08x",
+                  event, first, second, third, status );
+        return;
+    }
+}
+
 static size_t runtime_engine_environment( const char *target, char *buffer, size_t size )
 {
     struct steam_auth *auth = NULL;
@@ -2433,6 +2452,12 @@ static size_t runtime_engine_environment( const char *target, char *buffer, size
     snprintf( runtime_engine_ntdll, sizeof(runtime_engine_ntdll), "%s/%s/ntdll.dll", folder,
               sixty_four ? STEAM_ENGINE_NTDLL_FOLDER64 : STEAM_ENGINE_NTDLL_FOLDER );
     runtime_engine_active = 1;
+    if (!access( RUNTIME_DIR "/steam-start-trace.flag", F_OK ))
+    {
+        __atomic_store_n( &steam_start_trace_budget, 128, __ATOMIC_RELAXED );
+        log_line( "[STEAM START TRACE] arm app=%u machine=%04x pid=%u", app_id,
+                  main_image_info.Machine, (unsigned int)GetCurrentProcessId() );
+    }
     log_line( "[STEAM ENGINE] Valve's %s Steam client engine starts in this program before its entry point (%s), application %u",
               sixty_four ? "x64" : "x86", dos_folder, app_id );
 done:
@@ -4489,6 +4514,10 @@ static int return_to_launcher( void )
         }
     }
 #ifdef WINE_NX_FEX
+    {
+        extern void wine_nx_xinput_stop_vibration(void);
+        wine_nx_xinput_stop_vibration();
+    }
     if (wine_nx_fex_active)
     {
         size_t retained = wine_nx_fex_jit_release();
@@ -5038,6 +5067,13 @@ static unsigned long long runtime_title_id( void )
     return id;
 }
 
+static void runtime_boost_thread_limit(void)
+{
+    if (appletGetAppletType() != AppletType_Application || R_FAILED(pmshellInitialize())) return;
+    pmshellBoostApplicationThreadResourceLimit();
+    pmshellExit();
+}
+
 int main( int argc, char **argv )
 {
     char target[512] = DEFAULT_TARGET;
@@ -5128,6 +5164,7 @@ int main( int argc, char **argv )
      * like one from the new one. */
     log_line( "[BUILD] CorkDeck %s, %s from %s (address space %d bits)", CORKDECK_VERSION, WINE_NX_RUNTIME_BUILD, own_nro,
               runtime_address_space_bits() );
+    runtime_boost_thread_limit();
     /* Before anything writes a program's log or the snapshots again. */
     report_recover();
     log_line( "[REMOTE] closed log snapshots v1: %s (remote-snapshot.txt)",
@@ -5180,6 +5217,10 @@ int main( int argc, char **argv )
     runtime_reopen_launcher = config_bool( "reopen-the-launcher-on-exit", 1, "reload-launcher.txt", 0 );
     runtime_dxvk_on_add = wine_nx_config_bool( &runtime_config, "dxvk-for-new-games", 1 );
     wine_nx_pad_emulation = wine_nx_config_bool( &runtime_config, "controller-as-keyboard-and-mouse", 0 );
+    {
+        extern int wine_nx_xinput_vibration_enabled;
+        wine_nx_xinput_vibration_enabled = wine_nx_config_bool( &runtime_config, "controller-vibration", 1 );
+    }
     wine_nx_swkbd_auto_enabled = config_bool( "keyboard-on-text-focus", 1, "no-swkbd-auto.txt", 1 );
     log_line( "[INIT] on-screen keyboard opens on text focus: %s", wine_nx_swkbd_auto_enabled ? "yes" : "no" );
     if (runtime_config_moved && wine_nx_config_save( &runtime_config, CONFIG_FILE ))
@@ -5397,7 +5438,12 @@ int main( int argc, char **argv )
 #endif
             runtime_four_cores = settings.four_cores;
 #ifdef WINE_NX_MESA_SWITCH
+            extern void wine_nx_vulkan_set_host_reserve( unsigned int mib );
+            int reserve_mib = launcher_kv_get_int( &kv, "vulkan-host-reserve-mib", 0 );
+
             runtime_d3d = settings.d3d;
+            if (runtime_d3d != LAUNCHER_D3D_WINE && reserve_mib >= 64 && reserve_mib <= 512)
+                wine_nx_vulkan_set_host_reserve( reserve_mib );
             runtime_dxvk_source = settings.dxvk_source;
             runtime_dxvk_hud = settings.dxvk_hud;
             wine_nx_graphics_configure( launcher_frame_limits[settings.frame_limit], settings.vsync );
@@ -5489,6 +5535,10 @@ int main( int argc, char **argv )
     runtime_profile = app_settings_get( &runtime_settings, APP_SET_PROFILER ) > 0;
     wine_nx_compositor_mode = !app_settings_get( &runtime_settings, APP_SET_WINDOWS );
     wine_nx_pad_emulation = app_settings_get( &runtime_settings, APP_SET_PAD_AS_KEYBOARD ) > 0;
+    {
+        extern int wine_nx_xinput_vibration_enabled;
+        wine_nx_xinput_vibration_enabled = app_settings_get( &runtime_settings, APP_SET_CONTROLLER_VIBRATION ) > 0;
+    }
     remote_snapshot_enabled = app_settings_get( &runtime_settings, APP_SET_REMOTE_SNAPSHOT ) > 0;
     /* Views of files read on demand (upstream 4c9841d0, horizon.c): the
      * program's setting, or lazy-file-views.txt in its folder, which a game's

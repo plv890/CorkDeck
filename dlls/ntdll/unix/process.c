@@ -1994,6 +1994,15 @@ NTSTATUS WINAPI NtOpenProcess( HANDLE *handle, ACCESS_MASK access,
         if (!status) *handle = wine_server_ptr_handle( reply->handle );
     }
     SERVER_END_REQ;
+#ifdef __SWITCH__
+    {
+        extern void wine_nx_steam_start_trace( const char *, unsigned int, unsigned int,
+                                             unsigned int, unsigned int ) __attribute__((weak));
+        if (wine_nx_steam_start_trace)
+            wine_nx_steam_start_trace( "open-process", HandleToULong(id->UniqueProcess), access,
+                                       HandleToULong(*handle), status );
+    }
+#endif
     return status;
 }
 
