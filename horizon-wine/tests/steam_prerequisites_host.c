@@ -246,7 +246,8 @@ static void test_zip(const char *dir) {
   assert((f = fopen(target, "rb")) && fread(back, 1, sizeof(back), f) == sizeof(two) && !fclose(f) &&
          !memcmp(back, two, sizeof(two)));
   /* Valve's package is the third of the catalogue, pinned like the others. */
-  assert(steam_prereq_catalog(2) && steam_prereq_catalog(2)->size == 59544006 && !steam_prereq_catalog(3));
+  assert(steam_prereq_catalog(2) && steam_prereq_catalog(2)->size == 59544006 &&
+           steam_prereq_catalog(3) && steam_prereq_catalog(3)->size == 64658652 && !steam_prereq_catalog(4));
   assert(steam_prereq_extract(dir, 2, "Steam.dll", target, 1, hex) == STEAM_PREREQ_PATH);
 }
 static void test_missing(const char *dir) {
@@ -347,7 +348,7 @@ int main(void) {
   write_file(exe, "MZ", 2);
   assert(!steam_prereq_inspect(game, exe, NULL, &v) && v.architecture == 2 &&
          !v.needs);
-  assert(!steam_prereq_catalog(3));
+  assert(!steam_prereq_catalog(4));
   assert(!steam_prereq_cached(root, 0));
   assert(steam_prereq_prepare(root, 0, 0, out) == STEAM_PREREQ_INTEGRITY);
   struct steam_prereq_callbacks cb = {.cancel = yes};

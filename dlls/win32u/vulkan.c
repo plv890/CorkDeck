@@ -134,6 +134,7 @@ static void nx_vk_trace( const char *format, ... )
 }
 
 extern void horizon_get_address_space_limits( void **start, void **limit );
+extern BOOL horizon_set_eager_anonymous_mappings( BOOL enabled );
 
 static BOOL nx_uses_32bit_address_space(void)
 {
@@ -494,9 +495,21 @@ static VkResult allocate_external_host_memory( struct vulkan_device *device, VkM
     void *mapping = NULL;
     NTSTATUS status;
     VkResult res;
+#ifdef __SWITCH__
+    BOOL was_eager;
+#endif
 
     if (!once++) FIXME( "Using VK_EXT_external_memory_host\n" );
-    if ((status = NtAllocateVirtualMemory( GetCurrentProcess(), &mapping, zero_bits, &alloc_size, MEM_COMMIT, PAGE_READWRITE )))
+#ifdef __SWITCH__
+    /* Make the pages resident before giving the pointer to the Vulkan driver.
+     * A later demand fault cannot report a recoverable Vulkan allocation error. */
+    was_eager = horizon_set_eager_anonymous_mappings( TRUE );
+#endif
+    status = NtAllocateVirtualMemory( GetCurrentProcess(), &mapping, zero_bits, &alloc_size, MEM_COMMIT, PAGE_READWRITE );
+#ifdef __SWITCH__
+    horizon_set_eager_anonymous_mappings( was_eager );
+#endif
+    if (status)
     {
 #ifdef __SWITCH__
         if (nx_memory_log_failure())
@@ -3637,8 +3650,13 @@ static void nx_vk_note_present( const VkSwapchainKHR *client_swapchains, uint32_
     RECT client_rect = {0};
     HWND hwnd;
 
+    extern void wine_nx_perf_frame( void ) __attribute__((weak)); /* the runtime's per-second frames */
+
     if (count && (res == VK_SUCCESS || res == VK_SUBOPTIMAL_KHR))
+    {
         __atomic_add_fetch( &wine_nx_vk_successful_presents, 1, __ATOMIC_RELAXED );
+        if (wine_nx_perf_frame) wine_nx_perf_frame();
+    }
     if (res == VK_SUCCESS && presents > 4 && presents % 1800) return;
     if (res != VK_SUCCESS && __atomic_add_fetch( &nx_present_logs, 1, __ATOMIC_RELAXED ) > 32) return;
     if (!count) return;

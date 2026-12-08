@@ -62,11 +62,11 @@ assert 'horizon_server_find_io_object_locked' in definition('horizon_server_hand
 functions = '\n\n'.join(definition(name) for name in (
     'horizon_sock_errno_status', 'horizon_ws_sockaddr_to_unix_for', 'horizon_ws_sockaddr_from_unix_as',
     'horizon_server_get_sock_fd', 'horizon_sock_ioctl_create',
-    'horizon_sock_ioctl_connect',
     'horizon_sock_ioctl_family',
     'horizon_server_async_create_locked', 'horizon_server_async_free_locked',
+    'horizon_sock_ioctl_connect',
     'horizon_server_accepted_sock_locked', 'horizon_sock_accept_output_locked',
-    'horizon_sock_accept_async_locked', 'horizon_sock_poll_asyncs_locked',
+    'horizon_sock_accept_async_locked', 'horizon_sock_connect_async_locked', 'horizon_sock_poll_asyncs_locked',
     'horizon_sock_ioctl_listen', 'horizon_sock_ioctl_accept', 'horizon_sock_ioctl_accept_into',
     'horizon_server_ioctl_start', 'horizon_server_ioctl_done', 'horizon_server_select_signals',
     'horizon_async_finish_locked', 'horizon_server_async_result_locked', 'horizon_server_async_apc_locked'))
@@ -239,6 +239,18 @@ static int connect_to( const struct sockaddr_in *addr, unsigned int *local_port 
     getsockname( fd, (struct sockaddr *)&local, &len );
     *local_port = ntohs( local.sin_port );
     return fd;
+}
+
+/* connect() passes synchronous, ConnectEx does not. */
+static unsigned int connect_call( unsigned int handle, unsigned char *params, unsigned int size, int synchronous )
+{
+    struct horizon_server_connection self = { 0x20 };
+    struct horizon_async_data data;
+
+    memset( &data, 0, sizeof(data) );
+    data.handle = handle; data.user = 0x71; data.apc_context = 0xc000;
+    memcpy( params + 4, &synchronous, sizeof(synchronous) );
+    return horizon_sock_ioctl_connect( &self, &data, params, size );
 }
 
 /* What server_select sends after running an APC: the result, then the wait. */
@@ -521,7 +533,7 @@ int main( void )
         connect6[8 + 18] = connect6[8 + 19] = 0xff;
         connect6[8 + 20] = 127; connect6[8 + 23] = 1;
         /* IPv6 only, as Windows makes one: IPv4 written the IPv6 way is not reached. */
-        assert( horizon_sock_ioctl_connect( v6_h, connect6, sizeof(connect6) ) == HORIZON_STATUS_NETWORK_UNREACHABLE );
+        assert( connect_call( v6_h, connect6, sizeof(connect6), 1 ) == HORIZON_STATUS_NETWORK_UNREACHABLE );
         value = 0;
         got = 0;
         assert( !horizon_sock_ioctl_family( HORIZON_IOCTL_AFD_WINE_SET_IPV6_V6ONLY, v6_h,
@@ -543,7 +555,7 @@ int main( void )
         assert( horizon_sock_ioctl_accept_into( &owner, &data, (unsigned char *)params, sizeof(params),
                                                 2 * (28 + 16) ) == HORIZON_STATUS_PENDING );
         accept6 = horizon_async_find_user( &horizon_asyncs, 0x61 );
-        assert( !horizon_sock_ioctl_connect( v6_h, connect6, sizeof(connect6) ) );
+        assert( !connect_call( v6_h, connect6, sizeof(connect6), 1 ) );
         assert( poll_ready( listener_h ) );
         /* [len][sockaddr_in6 ::ffff:127.0.0.1:listener] [len][sockaddr_in6 ::ffff:127.0.0.1:client] */
         assert( u32( accept6->out ) == 28 && accept6->out[4] == HORIZON_WS_AF_INET6 );
@@ -579,8 +591,28 @@ int main( void )
         memcpy( connect4 + 10, &connect_addr.sin_port, sizeof(connect_addr.sin_port) );
         connect4[12] = 127;
         connect4[15] = 1;
-        assert( horizon_sock_ioctl_connect( connect_h, connect4, sizeof(connect4) ) ==
-                HORIZON_STATUS_DEVICE_NOT_READY );
+        assert( connect_call( connect_h, connect4, sizeof(connect4), 1 ) == HORIZON_STATUS_DEVICE_NOT_READY );
+        close( entries[connect_h].object->file_fd );
+
+        /* ConnectEx: a connection still being made goes pending and the
+         * poller finishes it once the socket has its peer. */
+        connect_h = new_sock( 0, NULL );
+        {
+            unsigned int status = connect_call( connect_h, connect4, sizeof(connect4), 0 );
+
+            assert( status == HORIZON_STATUS_PENDING || status == HORIZON_STATUS_SUCCESS );
+            if (status == HORIZON_STATUS_PENDING)
+            {
+                async = horizon_async_find_user( &horizon_asyncs, 0x71 );
+                assert( async && async->kind == HORIZON_ASYNC_CONNECT && async->pending );
+                assert( poll_ready( connect_h ) );
+                assert( async->state == HORIZON_ASYNC_READY && async->status == HORIZON_STATUS_SUCCESS );
+                apc = horizon_server_async_apc_locked( &owner, call );
+                assert( apc );
+                send_result( apc, HORIZON_STATUS_SUCCESS, 0 );
+            }
+        }
+        assert( !horizon_asyncs.head );
         close( entries[connect_h].object->file_fd );
         close( entries[connect_listener_h].object->file_fd );
     }

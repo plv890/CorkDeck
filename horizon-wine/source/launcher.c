@@ -50,6 +50,7 @@
 #include "steam/steam_prerequisites_ui.h"
 #include "diagnostics/lan_log.h"
 #include "steam/steam_local.h"
+#include "game_language.h"
 #include "dxvk_releases.h"
 #include "box64_options.h"
 #include "fex_options.h"
@@ -1485,7 +1486,17 @@ static int start_program( struct launcher *l, struct program *p, char *target, s
         return 0;
     }
     {
-        int result = steam_local_prepare( l->options->runtime_dir, p->path, p->machine );
+        struct launcher_kv kv;
+        char path[768], language[32] = "";
+        int result;
+
+        /* The language the program was given for itself is the one its Steamworks reports. */
+        if (launcher_program_settings_path( l->options->runtime_dir, p->path, path, sizeof(path) ) &&
+            launcher_kv_load( &kv, path ) && launcher_kv_get( &kv, "game-language", language, sizeof(language) ) &&
+            !game_language_find( language ))
+            language[0] = 0;
+        steam_local_game_language( language );
+        result = steam_local_prepare( l->options->runtime_dir, p->path, p->machine );
         if (result == STEAM_LOCAL_PAYLOAD_MISSING)
             launcher_log( "[STEAM LOCAL] optional component not installed; keeping original SDK" );
         else if (result > STEAM_LOCAL_READY)

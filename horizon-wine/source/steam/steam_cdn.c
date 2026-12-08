@@ -112,8 +112,12 @@ int steam_cdn_start(struct steam_cdn *p, unsigned int slot, const char *url,
   OPT(CURLOPT_BUFFERSIZE, 128L * 1024L);
   OPT(CURLOPT_CONNECTTIMEOUT, 10L);
   OPT(CURLOPT_TIMEOUT, 120L);
-  OPT(CURLOPT_LOW_SPEED_LIMIT, 128L);
-  OPT(CURLOPT_LOW_SPEED_TIME, 30L);
+  /* A connection that has all but stopped holds its slot, and the chunk the
+   * card waits for, until this gives up on it; the chunk is then asked of
+   * another server. A healthy connection on a slow network still moves many
+   * times this much. */
+  OPT(CURLOPT_LOW_SPEED_LIMIT, 8L * 1024L);
+  OPT(CURLOPT_LOW_SPEED_TIME, 8L);
   OPT(CURLOPT_SOCKOPTFUNCTION, roomy_socket);
   OPT(CURLOPT_WRITEFUNCTION, receive);
   OPT(CURLOPT_WRITEDATA, r);
@@ -132,14 +136,17 @@ failed:
   return 0;
 #undef OPT
 }
+/* Waits first and transfers after, so a request that completes is handed to
+ * the caller at once and its slot is refilled before the next wait. A request
+ * just started makes the wait return at once. */
 int steam_cdn_pump(struct steam_cdn *p, unsigned int wait_ms) {
   int running = 0;
   if (!p || wait_ms > 20)
     return 0;
-  if (curl_multi_perform(p->multi, &running) != CURLM_OK)
-    return 0;
-  if (running && wait_ms &&
+  if (p->active && wait_ms &&
       curl_multi_poll(p->multi, NULL, 0, (int)wait_ms, NULL) != CURLM_OK)
+    return 0;
+  if (curl_multi_perform(p->multi, &running) != CURLM_OK)
     return 0;
   return 1;
 }
@@ -163,8 +170,10 @@ int steam_cdn_take(struct steam_cdn *p, struct steam_cdn_result *out) {
         out->http = (unsigned int)status;
         if (curl_easy_getinfo(r->curl, CURLINFO_NUM_CONNECTS, &connections) ==
                 CURLE_OK &&
-            connections > 0)
+            connections > 0) {
           p->metrics.connections += (unsigned int)connections;
+          out->connects = (unsigned int)connections;
+        }
         if (curl_easy_getinfo(r->curl, CURLINFO_STARTTRANSFER_TIME, &first) ==
                 CURLE_OK &&
             curl_easy_getinfo(r->curl, CURLINFO_TOTAL_TIME, &total) ==
@@ -172,6 +181,8 @@ int steam_cdn_take(struct steam_cdn *p, struct steam_cdn_result *out) {
             first >= 0 && total >= first) {
           p->metrics.first_byte_ms += (uint64_t)(first * 1000);
           p->metrics.body_ms += (uint64_t)((total - first) * 1000);
+          out->first_ms = (unsigned int)(first * 1000);
+          out->total_ms = (unsigned int)(total * 1000);
         }
         ++p->metrics.requests;
         p->metrics.request_ms += now() - r->started;

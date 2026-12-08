@@ -133,7 +133,11 @@ void wine_nx_runtime_environment_init(void)
     static int environment_initialized;
 
     if (environment_initialized) return;
-    setenv("WINE_NX_SYSTEM_LOCALE", nx_system_language().locale, 1);
+    {
+        /* A program given a language of its own runs in it; the rest in the console's. */
+        const char *game = getenv("WINE_NX_GAME_LOCALE");
+        setenv("WINE_NX_SYSTEM_LOCALE", game && *game ? game : nx_system_language().locale, 1);
+    }
     init_environment();
     environment_initialized = 1;
 }

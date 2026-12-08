@@ -27,6 +27,7 @@
 #include "horizon_runtime_paths.h"
 #include "launcher.h"
 #include "diagnostics/lan_log.h"
+#include "net_ca.h"
 #include "diagnostics/log_tail.h"
 #include "diagnostics/fault_watch.h"
 #include "low_window.h"
@@ -36,6 +37,8 @@
 #include "launcher_list.h"
 #include "launcher_settings.h"
 #include "steam/steam_local.h"
+#include "game_language.h"
+#include "steam/steam_session.h"
 #include "steam/steam_legacy_registry.h"
 #include "steam/steam_install_script.h"
 #include "fex_options.h"
@@ -1240,6 +1243,16 @@ void wine_nx_request_quit( const char *why );
  * nothing else from it, and the touchscreen is the pointer. */
 static int wine_nx_pad_emulation;
 
+int wine_nx_input_service_acquire(void)
+{
+    return R_SUCCEEDED( hidInitialize() );
+}
+
+void wine_nx_input_service_release(void)
+{
+    hidExit();
+}
+
 int wine_nx_pointer_poll( int *x, int *y, unsigned int *buttons )
 {
     HidTouchScreenState touch = {0};
@@ -2342,6 +2355,92 @@ static HANDLE runtime_open_std_file( const char *path, ACCESS_MASK access, ULONG
     return handle;
 }
 
+/* Steam engine: an x86 or x64 program whose protection asks for the running Steam
+ * client gets Valve's own client engine, started in the program before its
+ * entry point by CorkDeck's starter library (ntdll loads the library that
+ * CORKDECK_ENGINE_PRELOAD names). The starter signs the engine in with the account's
+ * saved login, handed over here in the environment and taken out of it by the
+ * starter before the program runs. The registry then names Valve's library
+ * (runtime_prepare_legacy_steam or runtime_register_engine64). */
+static int runtime_engine_active;
+static char runtime_engine_ntdll[1100];
+static char runtime_engine_client[256];
+static size_t runtime_engine_environment( const char *target, char *buffer, size_t size )
+{
+    struct steam_auth *auth = NULL;
+    char folder[1024], dos_folder[256], log_dos[256];
+    const char *base = strrchr( target, '/' );
+    int choice, length;
+    unsigned app_id;
+    int sixty_four = 0;
+    size_t used = 0;
+
+    runtime_engine_active = 0;
+    if (target[1] == ':') return 0;
+    runtime_engine_ntdll[0] = 0;
+    if (main_image_info.Machine == IMAGE_FILE_MACHINE_AMD64) sixty_four = 1;
+    else if (main_image_info.Machine != IMAGE_FILE_MACHINE_I386) return 0;
+    choice = launcher_steam_engine_choice( RUNTIME_DIR, settings_owner( target ) );
+    if (!choice || (choice < 0 && !steam_engine_program( target ))) return 0;
+    if (!steam_engine_ready_for( RUNTIME_DIR, sixty_four ) || !steam_engine_folder( RUNTIME_DIR, folder ) ||
+        !launcher_dos_path( folder, dos_folder, sizeof(dos_folder) ) ||
+        !launcher_dos_path( RUNTIME_LOGS "/steam-engine.log", log_dos, sizeof(log_dos) ))
+    {
+        log_line( "[STEAM ENGINE] Valve's %s Steam client engine is not ready on the card",
+                  sixty_four ? "x64" : "x86" );
+        return 0;
+    }
+    if (!(auth = calloc( 1, sizeof(*auth) ))) return 0;
+    if (!steam_session_automatic( RUNTIME_DIR ) || steam_session_load_automatic( RUNTIME_DIR, auth ) ||
+        !auth->refresh_token[0] || !auth->account_name[0] || !auth->steam_id)
+    {
+        log_line( "[STEAM ENGINE] no saved Steam login that opens without a passphrase; the engine is not started" );
+        goto done;
+    }
+    {
+        int sdk = steam_local_restore_original( target, main_image_info.Machine );
+        if (sdk == STEAM_LOCAL_READY) log_line( "[STEAM ENGINE] restored the game's original Steam API" );
+        else if (sdk != STEAM_LOCAL_NONE)
+        {
+            log_line( "[STEAM ENGINE] cannot restore the game's original Steam API: %s", steam_local_error( sdk ) );
+            goto done;
+        }
+    }
+    length = snprintf( buffer, size,
+                       "CORKDECK_ENGINE_PRELOAD=%s\\%s%c"
+                       "CORKDECK_ENGINE_VALVE=%s%c"
+                       "CORKDECK_ENGINE_GAME=%s%c"
+                       "CORKDECK_ENGINE_LOG=%s%c"
+                       "CORKDECK_ENGINE_SETTLE_MS=3000%c"
+                       "CORKDECK_ENGINE_ACCOUNT=%s%c"
+                       "CORKDECK_ENGINE_STEAMID=%llu%c"
+                       "CORKDECK_ENGINE_TOKEN=%s%c",
+                       dos_folder, sixty_four ? STEAM_ENGINE_STARTER64 : STEAM_ENGINE_STARTER, 0,
+                       dos_folder, 0, base ? base + 1 : target, 0, log_dos, 0, 0,
+                       auth->account_name, 0, (unsigned long long)auth->steam_id, 0, auth->refresh_token, 0 );
+    if (length < 0 || (size_t)length >= size) { log_line( "[STEAM ENGINE] login does not fit the environment" ); goto done; }
+    used = length;
+    /* The Steam client names the application in the environment of a program
+     * it starts, and the engine reads it there for the program's connection. */
+    if ((app_id = steam_install_app_id( target )))
+    {
+        length = snprintf( buffer + used, size - used, "SteamAppId=%u%cSteamGameId=%u%c", app_id, 0, app_id, 0 );
+        if (length < 0 || (size_t)length >= size - used) { log_line( "[STEAM ENGINE] the application does not fit the environment" ); used = 0; goto done; }
+        used += length;
+    }
+    snprintf( runtime_engine_client, sizeof(runtime_engine_client), "%s\\%s", dos_folder,
+              sixty_four ? "steamclient64.dll" : "steamclient.dll" );
+    snprintf( runtime_engine_ntdll, sizeof(runtime_engine_ntdll), "%s/%s/ntdll.dll", folder,
+              sixty_four ? STEAM_ENGINE_NTDLL_FOLDER64 : STEAM_ENGINE_NTDLL_FOLDER );
+    runtime_engine_active = 1;
+    log_line( "[STEAM ENGINE] Valve's %s Steam client engine starts in this program before its entry point (%s), application %u",
+              sixty_four ? "x64" : "x86", dos_folder, app_id );
+done:
+    memset( auth, 0, sizeof(*auth) );
+    free( auth );
+    return used;
+}
+
 static RTL_USER_PROCESS_PARAMETERS *runtime_create_process_params( const char *target,
                                                                    UNICODE_STRING *main_nt_name,
                                                                    char *dos_path, size_t dos_path_size )
@@ -2349,11 +2448,11 @@ static RTL_USER_PROCESS_PARAMETERS *runtime_create_process_params( const char *t
     RTL_USER_PROCESS_PARAMETERS *params;
     char nt_path[640], dll_path[1024], current_dir[512];
     char cmdline[1024], args_buf[896], args_path[512];
-    char fex_environment[NX_FEX_OPTION_COUNT * 80];
-    size_t chars, size, i, fex_environment_size;
+    char fex_environment[NX_FEX_OPTION_COUNT * 80], engine_environment[6144];
+    size_t chars, size, i, fex_environment_size, engine_environment_size;
     WCHAR *cursor;
     const char *cmdline_str, *dxvk_hud = launcher_hud_values[runtime_dxvk_hud];
-    char dxvk_dir[96], vkd3d_dir[96], vkd3d_path[104] = "", graphics_path[208] = "";
+    char dxvk_dir[96], vkd3d_dir[96], vkd3d_path[104] = "", graphics_path[320] = "";
     struct dxvk_version dxvk = {0}, vkd3d = {0};
 
     if (runtime_d3d != LAUNCHER_D3D_WINE)
@@ -2365,6 +2464,7 @@ static RTL_USER_PROCESS_PARAMETERS *runtime_create_process_params( const char *t
 
     if (!target_to_dos_path( target, dos_path, dos_path_size )) return NULL;
     fex_environment_size = runtime_fex_environment( target, fex_environment, sizeof(fex_environment) );
+    engine_environment_size = runtime_engine_environment( target, engine_environment, sizeof(engine_environment) );
     dos_dirname( dos_path, current_dir, sizeof(current_dir) );
     snprintf( nt_path, sizeof(nt_path), "\\??\\%s", dos_path );
     if (vkd3d.installed &&
@@ -2387,6 +2487,28 @@ static RTL_USER_PROCESS_PARAMETERS *runtime_create_process_params( const char *t
         else
             log_line( "[DXVK] %s bundled payload C:\\%s; application-local DLLs take priority",
                       main_image_info.Machine == IMAGE_FILE_MACHINE_AMD64 ? "AMD64" : "x86", dxvk_dir );
+        /* The bundled 32-bit DXVK is d3d9 alone. Its Direct3D 10/11 DLLs come from the
+         * release of the same version, searched after it so the bundled d3d9 stays first;
+         * the launcher fetches that release. Without it the program quietly gets Wine's
+         * wined3d over OpenGL, many times slower: say so. */
+        if (dxvk.bundled && !dxvk_payload_has_d3d11( runtime_dxvk_source, RUNTIME_DIR, main_image_info.Machine, "" ))
+        {
+            char release_dir[96];
+            size_t used = strlen( graphics_path );
+            if (dxvk.version[0] &&
+                dxvk_payload_has_d3d11( runtime_dxvk_source, RUNTIME_DIR, main_image_info.Machine, dxvk.version ) &&
+                launcher_dxvk_version_directory( main_image_info.Machine, runtime_dxvk_source, dxvk.version,
+                                                 release_dir, sizeof(release_dir) ) &&
+                (size_t)snprintf( graphics_path + used, sizeof(graphics_path) - used, "C:\\%s;", release_dir )
+                    < sizeof(graphics_path) - used)
+                log_line( "[DXVK] Direct3D 10/11 from C:\\%s beside the bundled d3d9", release_dir );
+            else
+            {
+                graphics_path[used] = 0;
+                log_line( "[DXVK] C:\\%s has no d3d11.dll/dxgi.dll and DXVK %s is not downloaded: Direct3D 10 "
+                          "and 11 run on Wine's wined3d (OpenGL), not DXVK", dxvk_dir, dxvk.version );
+            }
+        }
     }
     else if (runtime_d3d != LAUNCHER_D3D_WINE)
         log_line( "[DXVK] selected payload is not installed; using Wine Direct3D" );
@@ -2461,6 +2583,7 @@ static RTL_USER_PROCESS_PARAMETERS *runtime_create_process_params( const char *t
     chars += strlen( nt_path ) + 1;
     chars += sizeof(runtime_environment) + 2 * strlen( graphics_path ) + strlen( dxvk_hud ) - 1;
     chars += fex_environment_size;
+    chars += engine_environment_size;
     size = sizeof(*params) + chars * sizeof(WCHAR);
 
     if (!(params = calloc( 1, size ))) return NULL;
@@ -2507,6 +2630,8 @@ static RTL_USER_PROCESS_PARAMETERS *runtime_create_process_params( const char *t
         do *cursor++ = (unsigned char)*value; while (*value++);
     }
     for (i = 0; i < fex_environment_size; i++) *cursor++ = (unsigned char)fex_environment[i];
+    for (i = 0; i < engine_environment_size; i++) *cursor++ = (unsigned char)engine_environment[i];
+    memset( engine_environment, 0, sizeof(engine_environment) );
     *cursor++ = 0;
     params->EnvironmentSize = (cursor - (WCHAR *)params->Environment) * sizeof(WCHAR);
 
@@ -2922,11 +3047,38 @@ static void runtime_prepare_legacy_steam( const char *target )
                   : steam_local_error( result ) );
         return;
     }
+    if (runtime_engine_active)
+    {
+        /* Valve's own library, so a protection that checks the client's signature sees Valve's. */
+        memset( context.client_dos_path, 0, sizeof(context.client_dos_path) );
+        memcpy( context.client_dos_path, runtime_engine_client,
+                min( strlen( runtime_engine_client ), sizeof(context.client_dos_path) - 1 ) );
+    }
     for (i = 0; context.client_dos_path[i]; i++) path[i] = (unsigned char)context.client_dos_path[i];
     path[i] = 0;
     result = steam_legacy_registry_register( path, &failure );
     log_line( "[STEAM LEGACY] appid=%u client=%s registration=%s status=%08x", context.app_id,
               context.client_dos_path, result == STEAM_LEGACY_REGISTRY_READY ? "ready"
+              : result == STEAM_LEGACY_REGISTRY_CONFLICT ? "kept another client's value" : "failed",
+              (unsigned int)failure );
+}
+
+/* A 64-bit program with Valve's engine: the Steam wrapper finds the running
+ * client under SteamClientDll64. The 64-bit path is built the same way as the
+ * 32-bit one and has not yet been tried with a game. */
+static void runtime_register_engine64( void )
+{
+    WCHAR path[256];
+    NTSTATUS failure = 0;
+    unsigned int i;
+    int result;
+
+    for (i = 0; runtime_engine_client[i] && i < ARRAY_SIZE(path) - 1; i++)
+        path[i] = (unsigned char)runtime_engine_client[i];
+    path[i] = 0;
+    result = steam_legacy_registry_register_as( path, &failure, 1 );
+    log_line( "[STEAM ENGINE] 64-bit client %s registration=%s status=%08x", runtime_engine_client,
+              result == STEAM_LEGACY_REGISTRY_READY ? "ready"
               : result == STEAM_LEGACY_REGISTRY_CONFLICT ? "kept another client's value" : "failed",
               (unsigned int)failure );
 }
@@ -3022,7 +3174,8 @@ static NTSTATUS runtime_start_wow64( void *module, void *entry,
     status = wine_nx_loader_prepare_wow64( &native, &initialize, runtime_fex );
     log_line( "[WOW64] native DLLs status=%08x", status );
     if (status) return status;
-    status = map_pe_image( WINE_NX_RUNTIME_SYSWOW64 "/ntdll.dll", (void **)&guest, &size );
+    status = map_pe_image( runtime_engine_ntdll[0] ? runtime_engine_ntdll : WINE_NX_RUNTIME_SYSWOW64 "/ntdll.dll",
+                           (void **)&guest, &size );
     if (status) return status;
     /* ntdll cannot relocate itself (cf. load_wow64_ntdll); the main image is
      * relocated by the x86 loader because it is the PEB's ImageBaseAddress. */
@@ -3131,7 +3284,8 @@ static NTSTATUS runtime_prepare_arm64ec(void)
     if (status) return status;
 
     wine_nx_load_apiset_dll();
-    status = map_pe_image( WINE_SYSTEM_DIR "/ntdll.dll", (void **)&ntdll, &size );
+    status = map_pe_image( runtime_engine_ntdll[0] ? runtime_engine_ntdll : WINE_SYSTEM_DIR "/ntdll.dll",
+                           (void **)&ntdll, &size );
     if (!status) status = virtual_relocate_module( ntdll );
     if (!status) status = wine_nx_prepare_arm64ec_ntdll( ntdll );
     log_line( "[AMD64] ARM64EC ntdll=%p status=%08x", ntdll, status );
@@ -3312,10 +3466,12 @@ static void install_script_copy_folder( const char *from, const char *to, unsign
     closedir( dir );
 }
 
+static struct app_settings runtime_settings;
+
 static void runtime_apply_install_script( const char *target )
 {
     static const char user_sid[] = "S-1-5-21-0-0-0-1000";
-    char base[512], path[600], install_dir[512], language[32] = "", mark[20], line[128];
+    char base[512], path[600], script[600], install_dir[512], language[32] = "", mark[20], line[128];
     struct steam_script_places places = {0};
     struct steam_script_plan *plan = NULL;
     struct install_script_copy copy = {0};
@@ -3338,13 +3494,39 @@ static void runtime_apply_install_script( const char *target )
         if (!access( path, F_OK )) break;
     }
     snprintf( path, sizeof(path), "%s/installscript.vdf", base );
-    if (stat( path, &st ) || !S_ISREG( st.st_mode )) return;
+    if (stat( path, &st ) || !S_ISREG( st.st_mode ))
+    {
+        /* Steam's metadata names the script, often after the application:
+         * Mirror's Edge's is 17410_install.vdf. The installation marker keeps
+         * that name; one made before it did is tried by the usual one. */
+        char named[256] = "";
+        unsigned int app = steam_install_app_id( target ), n;
+
+        snprintf( path, sizeof(path), "%s/autorun-steam-install.ini", base );
+        if ((file = fopen( path, "r" )))
+        {
+            while (fgets( line, sizeof(line), file ))
+            {
+                trim_line( line );
+                if (!strncmp( line, "installscript=", 14 ) && strlen( line + 14 ) < sizeof(named))
+                    strcpy( named, line + 14 );
+            }
+            fclose( file );
+        }
+        for (n = 0; named[n]; n++) if (named[n] == '\\') named[n] = '/';
+        if (named[0] == '/' || strstr( named, ".." )) named[0] = 0;
+        if (named[0]) snprintf( path, sizeof(path), "%s/%s", base, named );
+        else if (app) snprintf( path, sizeof(path), "%s/%u_install.vdf", base, app );
+        else return;
+        if (stat( path, &st ) || !S_ISREG( st.st_mode )) return;
+    }
     if (!st.st_size || st.st_size > STEAM_SCRIPT_MAX_BYTES || !launcher_dos_path( base, install_dir, sizeof(install_dir) ))
     {
         log_line( "[INSTALL SCRIPT] %s is not read: %lld bytes", path, (long long)st.st_size );
         return;
     }
     size = st.st_size;
+    snprintf( script, sizeof(script), "%s", path );
     if (!(text = malloc( size )) || !(file = fopen( path, "rb" ))) goto done;
     i = fread( text, 1, size, file ) == size;
     fclose( file );
@@ -3361,6 +3543,25 @@ static void runtime_apply_install_script( const char *target )
             if (!strncmp( line, "language=", 9 ) && strlen( line + 9 ) < sizeof(language)) strcpy( language, line + 9 );
         }
         fclose( file );
+    }
+    /* Without the local library beside the program (a game of the old Steam.dll,
+     * or with no Steamworks at all) the installation marker still says which
+     * language was downloaded. */
+    snprintf( path, sizeof(path), "%s/autorun-steam-install.ini", base );
+    if (!language[0] && (file = fopen( path, "r" )))
+    {
+        while (fgets( line, sizeof(line), file ))
+        {
+            trim_line( line );
+            if (!strncmp( line, "language=", 9 ) && strlen( line + 9 ) < sizeof(language)) strcpy( language, line + 9 );
+        }
+        fclose( file );
+    }
+    /* The language the program was given for itself goes over both. */
+    {
+        const struct game_language *own = game_language_find( runtime_settings.values[APP_SET_GAME_LANGUAGE].text );
+
+        if (own) snprintf( language, sizeof(language), "%s", own->steam );
     }
 
     places.install_dir = install_dir;
@@ -3379,7 +3580,7 @@ static void runtime_apply_install_script( const char *target )
     if (!(plan = malloc( sizeof(*plan) ))) goto done;
     if (!steam_install_script_plan( text, size, &places, plan ))
     {
-        log_line( "[INSTALL SCRIPT] %s/installscript.vdf could not be read as a script", base );
+        log_line( "[INSTALL SCRIPT] %s could not be read as a script", script );
         goto done;
     }
     for (i = 0; i < plan->count; i++)
@@ -3968,10 +4169,14 @@ static volatile int quit_joinable_count;
  * unable to go on. If they do not all arrive, they all carry on instead. */
 void wine_nx_quit_point( void )
 {
+    extern BOOL wine_nx_in_uninterrupted_section(void);
     unsigned int left = 0;
     int i;
 
     if (!wine_nx_quit_requested) return;
+    /* A nested server request can reach a quit point while Wine holds the
+     * virtual-memory lock. Let the operation leave its critical section. */
+    if (wine_nx_in_uninterrupted_section()) return;
     if (!quit_jump_ready || !log_main_thread_set || !pthread_equal( pthread_self(), log_main_thread ))
     {
         int waited;
@@ -5102,6 +5307,9 @@ int main( int argc, char **argv )
         log_lent_memory( "the settings" );
         log_line( "[LAUNCHER] bringing the screen up: the launcher" );
         wine_nx_runtime_network_fast( 1 );
+        /* Before anything in the launcher opens an HTTPS connection. */
+        if (!corkdeck_ca_install( CORKDECK_CA_BUNDLE ))
+            log_line( "[NET] the certificate list could not be written; HTTPS will fail" );
         chosen = wine_nx_launcher_run( &options, target, sizeof(target) );
         lan_log_network_pause();
         wine_nx_runtime_network_fast( 0 );
@@ -5259,6 +5467,20 @@ int main( int argc, char **argv )
         runtime_target_machine( target, &machine );
         runtime_resolve_settings( target, machine );
     }
+    {
+        /* Its own language: Wine's locale before NLS starts, and the word the
+         * local Steamworks library gives the game. */
+        const struct game_language *language =
+            game_language_find( runtime_settings.values[APP_SET_GAME_LANGUAGE].text );
+
+        steam_local_game_language( language ? language->steam : NULL );
+        if (language)
+        {
+            setenv( "WINE_NX_GAME_LOCALE", language->locale, 1 );
+            log_line( "[LANGUAGE] the program runs in %s (%s)", language->steam, language->locale );
+        }
+        else unsetenv( "WINE_NX_GAME_LOCALE" );
+    }
     /* The performance display may be chosen for every program at once, so the
      * value that applies is the model's, not the profile's alone. */
     if (app_settings_get( &runtime_settings, APP_SET_DXVK_HUD ) >= 0)
@@ -5268,6 +5490,19 @@ int main( int argc, char **argv )
     wine_nx_compositor_mode = !app_settings_get( &runtime_settings, APP_SET_WINDOWS );
     wine_nx_pad_emulation = app_settings_get( &runtime_settings, APP_SET_PAD_AS_KEYBOARD ) > 0;
     remote_snapshot_enabled = app_settings_get( &runtime_settings, APP_SET_REMOTE_SNAPSHOT ) > 0;
+    /* Views of files read on demand (upstream 4c9841d0, horizon.c): the
+     * program's setting, or lazy-file-views.txt in its folder, which a game's
+     * own setup can leave there. */
+    {
+        extern int wine_nx_lazy_file_views;
+        char marker[520];
+        const char *slash = strrchr( target, '/' );
+        int length = slash ? snprintf( marker, sizeof(marker), "%.*slazy-file-views.txt",
+                                       (int)(slash + 1 - target), target ) : -1;
+
+        wine_nx_lazy_file_views = app_settings_get( &runtime_settings, APP_SET_LAZY_FILE_VIEWS ) > 0 ||
+            (length > 0 && (size_t)length < sizeof(marker) && !access( marker, F_OK ));
+    }
     if (!app_settings_get( &runtime_settings, APP_SET_DIAGNOSTICS_MODE ))
     {
         log_line( "[BUILD] diagnostics are switched off: from here only failures are written" );
@@ -5302,6 +5537,11 @@ int main( int argc, char **argv )
     }
     log_line( "[SDCACHE] %s", sd_cache ? "sdmc reads cached: 128 KB chunks, 8 per file, 32 to 192 MB in all"
                                       : "no sdmc device; reads are not cached" );
+    {
+        extern int wine_nx_lazy_file_views;
+        if (wine_nx_lazy_file_views)
+            log_line( "[INIT] views of files read on demand (lazy-file-views): only the parts a program touches come from the card" );
+    }
     log_line( "[INIT] verbose traces %s (verbose.txt)", wine_nx_runtime_verbose ? "on" : "off" );
     log_line( "[INIT] profiler %s (profile.txt)", runtime_profile ? "on" : "off" );
     log_line( "[INIT] windows shown by %s", wine_nx_compositor_mode ? "the OpenGL compositor" : "the framebuffer" );
@@ -5425,7 +5665,7 @@ int main( int argc, char **argv )
         struct __wine_debug_channel *options = (void *)((char *)teb->Peb + 2 * page_size);
         /* In the order of their names. seh: every exception a program raises, with its
          * code and address -- what a program that catches its own fault and leaves says nothing of. */
-        static const char channels[][15] = { "iphlpapi", "secur32", "seh", "winsock" };
+        static const char channels[][15] = { "dnsapi", "iphlpapi", "nsi", "secur32", "seh", "timestamp", "winhttp", "winsock" };
         unsigned int i = 0;
 
         for (; wine_nx_runtime_verbose && i < ARRAY_SIZE(channels); i++)
@@ -5477,6 +5717,7 @@ int main( int argc, char **argv )
         log_line( "[PEB] image=%s nt=\\??\\%s", dos_path, dos_path );
         runtime_apply_install_script( target );
         if (target_machine == IMAGE_FILE_MACHINE_I386) runtime_prepare_legacy_steam( target );
+        else if (target_machine == IMAGE_FILE_MACHINE_AMD64 && runtime_engine_active) runtime_register_engine64();
 
 #ifdef WINE_NX_AMD64
         if (target_machine == IMAGE_FILE_MACHINE_AMD64)

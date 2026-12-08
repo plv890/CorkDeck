@@ -58,7 +58,9 @@ static unsigned int fetch(struct ui *ui, const char *root, unsigned int arch) {
     ui_background(ui);
     ui_header_back(ui, "Game dependencies", steam_prereq_catalog(arch)->name);
     ui_text(ui, ui->normal, 84, 210,
-            arch == STEAM_PREREQ_STEAM_CLIENT
+            arch == STEAM_PREREQ_STEAM_ENGINE
+                ? "Downloading the Steam client engine from Valve"
+            : arch == STEAM_PREREQ_STEAM_CLIENT
                 ? "Downloading the Steam client library from Valve"
                 : "Downloading verified Microsoft installer",
             ui->value);
@@ -72,7 +74,9 @@ static unsigned int fetch(struct ui *ui, const char *root, unsigned int arch) {
                  ui->value);
     ui_text(
         ui, ui->small, 84, 398,
-        arch == STEAM_PREREQ_STEAM_CLIENT
+        arch == STEAM_PREREQ_STEAM_ENGINE
+            ? "Games protected by Steam need it. It is checked by SHA-256 before use."
+        : arch == STEAM_PREREQ_STEAM_CLIENT
             ? "Older Steam games need it. It is checked by SHA-256 before use."
             : "The installer will run through CorkDeck after SHA-256 verification.",
         ui->dim);

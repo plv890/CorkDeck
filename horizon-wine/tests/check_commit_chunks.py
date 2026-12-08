@@ -148,12 +148,12 @@ static int swap_restore_locked( struct horizon_backing *b ) { (void)b; abort(); 
 #endif
 
 static size_t anonymous_max, anonymous_bytes, allocation_limit = SIZE_MAX, rollback_size;
-static unsigned int anonymous_maps, fail_after;
+static unsigned int anonymous_maps, oversized_attempts, fail_after;
 static int map_backing_at( void *addr, size_t size, int prot, int fd, off_t offset, int flags, int map_errno )
 {
     (void)addr; (void)prot; (void)fd; (void)offset; (void)flags; (void)map_errno;
     if (fail_after && anonymous_maps == fail_after) { errno = EIO; return -1; }
-    if (size > allocation_limit) { errno = ENOMEM; return -1; }
+    if (size > allocation_limit) { oversized_attempts++; errno = ENOMEM; return -1; }
     anonymous_max = max( anonymous_max, size );
     anonymous_bytes += size;
     anonymous_maps++;
@@ -263,6 +263,14 @@ int main(void)
     anonymous_chunks( RW | PROT_EXEC, MAP_PRIVATE, 16 * 1048576 );
     allocation_limit = 4 * 1048576;
     anonymous_chunks( RW | PROT_EXEC, MAP_PRIVATE, allocation_limit );
+    allocation_limit = HORIZON_ANON_RETRY_MIN;
+    oversized_attempts = 0;
+    anonymous_chunks( RW, MAP_PRIVATE, allocation_limit );
+    assert( anonymous_maps == 16 * 1048576 / allocation_limit && oversized_attempts == 9 );
+    anonymous_maps = rollback_size = 0;
+    assert( map_anonymous_backings( base, 16 * 1048576, RW | PROT_EXEC, MAP_PRIVATE, EINVAL ) == -1 );
+    assert( errno == ENOMEM && !anonymous_maps && !rollback_size );
+    allocation_limit = 4 * 1048576;
     fail_after = 1;
     anonymous_maps = rollback_size = 0;
     assert( map_anonymous_backings( base, 16 * 1048576, RW | PROT_EXEC, MAP_PRIVATE, EINVAL ) == -1 );

@@ -1,0 +1,8 @@
+PKGBUILD and switch-curl.patch are unmodified copies from devkitPro's
+pacman-packages repository (switch-curl 7.69.1-5).
+https://github.com/devkitPro/pacman-packages/tree/master/switch/curl
+
+The PKGBUILD retains its maintainer notice and declares license=('zlib')
+as package metadata. The patch retains the copyright and license
+notices in its source hunks, which refer to curl's license in COPYING.
+COPYING is taken from the SHA-256-verified curl 7.69.1 release archive.

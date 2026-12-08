@@ -122,6 +122,70 @@ static int thread_cpu_ns(uint64_t *out)
 #endif
     return 1;
 }
+/* Frames, second by second: how many were shown and how long the longest wait
+ * between two of them was. An average over ten seconds hides the stutter that
+ * is felt; a second with one frame of 120 ms in it is seen here. Counted only
+ * while the collector runs, and a frame that finds the counter busy is let go. */
+#define FPS_SECONDS 10
+struct fps_second { uint32_t frames, max_us, ge33, ge50, ge100; };
+static pthread_mutex_t fps_mutex = PTHREAD_MUTEX_INITIALIZER;
+static struct fps_second fps_ring[FPS_SECONDS], fps_now;
+static uint64_t fps_second_start, fps_last, fps_completed;
+static void fps_reset(void)
+{
+    pthread_mutex_lock(&fps_mutex);
+    memset(fps_ring, 0, sizeof(fps_ring)); memset(&fps_now, 0, sizeof(fps_now));
+    fps_second_start = fps_last = fps_completed = 0;
+    pthread_mutex_unlock(&fps_mutex);
+}
+void wine_nx_perf_frame(void)
+{
+    uint64_t now, seconds, gap, i;
+    if (!__atomic_load_n(&deadline, __ATOMIC_ACQUIRE) || pthread_mutex_trylock(&fps_mutex)) return;
+    now = now_ns();
+    if (!fps_second_start || now < fps_second_start) fps_second_start = fps_last = now;
+    seconds = (now - fps_second_start) / 1000000000;
+    if (seconds) {
+        /* The second that ran out, then any that passed with no frame at all. */
+        if (seconds >= FPS_SECONDS) memset(fps_ring, 0, sizeof(fps_ring));
+        else for (i = 0; i < seconds; i++) {
+            struct fps_second *slot = &fps_ring[(fps_completed + i) % FPS_SECONDS];
+            if (i) memset(slot, 0, sizeof(*slot)); else *slot = fps_now;
+        }
+        fps_completed += seconds;
+        fps_second_start += seconds * 1000000000;
+        memset(&fps_now, 0, sizeof(fps_now));
+    }
+    gap = now - fps_last; fps_last = now;
+    fps_now.frames++;
+    if (gap / 1000 > fps_now.max_us) fps_now.max_us = gap / 1000 > UINT32_MAX ? UINT32_MAX : (uint32_t)(gap / 1000);
+    if (gap >= 33334000) fps_now.ge33++;
+    if (gap >= 50000000) fps_now.ge50++;
+    if (gap >= 100000000) fps_now.ge100++;
+    pthread_mutex_unlock(&fps_mutex);
+}
+/* The last whole seconds, oldest first; nothing when none has ended yet. */
+static int fps_format(char *out, size_t capacity)
+{
+    struct fps_second ring[FPS_SECONDS];
+    uint64_t completed;
+    unsigned count, i, frames = 0, ge33 = 0, ge50 = 0, ge100 = 0;
+    char fps[FPS_SECONDS * 5 + 1], worst[FPS_SECONDS * 7 + 1];
+    size_t a = 0, b = 0;
+    if (pthread_mutex_trylock(&fps_mutex)) return 0;
+    memcpy(ring, fps_ring, sizeof(ring)); completed = fps_completed;
+    pthread_mutex_unlock(&fps_mutex);
+    count = completed < FPS_SECONDS ? (unsigned)completed : FPS_SECONDS;
+    if (!count) return 0;
+    for (i = 0; i < count; i++) {
+        struct fps_second *s = &ring[(completed - count + i) % FPS_SECONDS];
+        a += snprintf(fps + a, sizeof(fps) - a, "%s%u", i ? "," : "", s->frames > 9999 ? 9999 : s->frames);
+        b += snprintf(worst + b, sizeof(worst) - b, "%s%u", i ? "," : "", s->max_us / 1000 > 999999 ? 999999 : s->max_us / 1000);
+        frames += s->frames; ge33 += s->ge33; ge50 += s->ge50; ge100 += s->ge100;
+    }
+    return snprintf(out, capacity, "[PERF-FPS] v=1 second=%llu seconds=%u frames=%u fps=%s worst_ms=%s ge33ms=%u ge50ms=%u ge100ms=%u\n",
+        (unsigned long long)completed, count, frames, fps, worst, ge33, ge50, ge100);
+}
 struct nx_perf_token wine_nx_perf_begin(unsigned kind)
 {
     struct nx_perf_token t = {0};
@@ -169,6 +233,7 @@ void wine_nx_perf_end(struct nx_perf_token t, unsigned kind, unsigned tid,
 void wine_nx_perf_start(unsigned seconds)
 {
     if (!seconds) { wine_nx_perf_stop(); return; }
+    fps_reset();
     if (seconds > 300 && seconds != NX_PERF_CONTINUOUS) seconds = 300;
     pthread_mutex_lock(&mutex);
     __atomic_store_n(&deadline, 0, __ATOMIC_RELEASE);
@@ -208,6 +273,19 @@ int wine_nx_perf_read(char *out, size_t capacity)
         (unsigned long long)(window && now >= window ? (now-window)/1000000 : 0),
         end == UINT64_MAX, count, (unsigned long long)drops);
     used = n > 0 && (size_t)n < capacity ? (size_t)n : capacity-1;
+    n = fps_format(out + used, capacity - used);
+    if (n > 0 && (size_t)n < capacity - used) used += n; else out[used] = 0;
+    {
+        /* Since the start, from ntdll's virtual_handle_fault (dlls/ntdll/unix/virtual.c). */
+        extern unsigned long long wine_nx_fault_stats[7] __attribute__((weak));
+        if (wine_nx_fault_stats) {
+            unsigned long long f[7];
+            for (i = 0; i < 7; i++) f[i] = __atomic_load_n(&wine_nx_fault_stats[i], __ATOMIC_RELAXED);
+            n = snprintf(out + used, capacity - used, "[PERF-FAULT] v=1 total smc=%llu watch=%llu exec=%llu guard=%llu other=%llu lock_wait_us=%llu lock_held_us=%llu\n",
+                f[0], f[1], f[2], f[3], f[4], f[5] / 10, f[6] / 10);
+            if (n > 0 && (size_t)n < capacity - used) used += n; else out[used] = 0;
+        }
+    }
     for (i = 0; i < count && i < 8; i++) {
         struct bucket *b = &snapshot[i];
         char line[320];

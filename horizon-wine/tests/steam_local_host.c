@@ -30,6 +30,13 @@ int main(int argc,char**argv){
     assert(strstr(buffer,"client=SteamClient007")&&strstr(buffer,"friends=SteamFriends004"));
     assert(strstr(buffer,"screenshots=STEAMSCREENSHOTS_INTERFACE_VERSION002"));
     assert(strstr(buffer,"language=russian\n") && strstr(buffer,"ui_language=english\n"));
+    /* A language the program was given for itself goes over the installation's; the Steam interface keeps the console's. */
+    steam_local_game_language("japanese");assert(steam_local_prepare(root,exe,0x14c)==STEAM_LOCAL_READY);
+    read_file("game/bin/autorun-steam.ini",buffer,sizeof(buffer));
+    assert(strstr(buffer,"\nlanguage=japanese\n") && strstr(buffer,"ui_language=english\n"));
+    steam_local_game_language("klingon");assert(steam_local_prepare(root,exe,0x14c)==STEAM_LOCAL_READY);
+    read_file("game/bin/autorun-steam.ini",buffer,sizeof(buffer));assert(strstr(buffer,"\nlanguage=russian\n"));
+    steam_local_game_language(NULL);
     assert(steam_local_prepare(root,exe,0x14c)==STEAM_LOCAL_READY);
     assert(!unlink("game/bin/steam_api.dll"));
     assert(steam_local_prepare(root,exe,0x14c)==STEAM_LOCAL_READY); // Interrupted replacement recovers original.
@@ -43,7 +50,13 @@ int main(int argc,char**argv){
         read_file("game/bin/autorun-steam.ini",buffer,sizeof(buffer));
         assert(strstr(buffer,"user=SteamUser008")&&strstr(buffer,"client=SteamClient007"));
     }
+    assert(steam_local_restore_original(exe,0x14c)==STEAM_LOCAL_READY);
+    read_file("game/bin/steam_api.dll",buffer,sizeof(buffer));
+    assert(!memcmp(buffer,original,sizeof(original)));
+    assert(steam_local_restore_original(exe,0x14c)==STEAM_LOCAL_NONE);
+    assert(steam_local_prepare(root,exe,0x14c)==STEAM_LOCAL_READY);
     write_file("game/bin/steam_api.dll","user modification",17);
+    assert(steam_local_restore_original(exe,0x14c)==STEAM_LOCAL_NONE);
     assert(steam_local_prepare(root,exe,0x14c)==STEAM_LOCAL_CONFLICT);
     assert(!unlink("game/bin/steam_api.dll"));copy("game/bin/steam_api.dll.autorun-original","game/bin/steam_api.dll");
     assert(!unlink("game/bin/autorun-steam.ini"));assert(!symlink("/tmp/not-ours","game/bin/autorun-steam.ini"));

@@ -113,7 +113,7 @@ int launcher_setup_run(struct ui *ui, const struct wine_nx_launcher_options *opt
     struct setup_boot_hoc_info hoc = {0};
     struct ui_input input;
     size_t entry_count = 0;
-    int step = 0, selected = 0, top = 0, installed = 0, updating = 0, result = 0;
+    int step = 0, selected = 0, top = 0, installed = 0, updating = 0, result = 0, hoc_offered = 0;
     enum setup_boot_loader installed_loader = SETUP_BOOT_STOCK;
     int forwarder = options->own_forwarder && options->address_space_bits == 39 && options->four_cores_available;
     char detail[512] = "", description[768], title[160];
@@ -147,6 +147,10 @@ int launcher_setup_run(struct ui *ui, const struct wine_nx_launcher_options *opt
             if (setup_boot_entry_ours(entries[i].name)) updating = 1;
     if (manifest && updating) setup_boot_needs_update("sdmc:", manifest, &installed_loader);
     if (manifest) setup_boot_hoc_probe("sdmc:", manifest, &hoc);
+    /* Overclocking is the owner's: when their Horizon OC can be carried over, the loader
+     * step starts on it, so one press of A keeps their clocks instead of dropping them. */
+    hoc_offered = manifest && *hoc.path && hoc.compatible &&
+                  !(!strcmp(hoc.path, "atmosphere/kips/hoc.kip") && hoc.kip_version != manifest->hoc_kip_version);
     ui_start_screen(ui);
     while (ui_begin_frame(ui))
     {
@@ -266,7 +270,7 @@ int launcher_setup_run(struct ui *ui, const struct wine_nx_launcher_options *opt
         }
         if (step != previous)
         {
-            selected = step == STEP_LOADER && updating && installed_loader == SETUP_BOOT_HOC ? 1 : 0;
+            selected = step == STEP_LOADER && hoc_offered ? 1 : 0;
             top = 0;
             ui_start_screen(ui);
             continue;
@@ -300,10 +304,21 @@ int launcher_setup_run(struct ui *ui, const struct wine_nx_launcher_options *opt
             case STEP_ENTRY:
             {
                 int atmosphere_match = running_atmosphere_matches(manifest);
-                if (manifest && atmosphere_match < 0)
-                    ui_message(ui, "Atmosphere version unavailable", "Could not verify the running Atmosphere version. Boot an Atmosphere 1.11.2 entry before installing patches.");
-                else if (manifest && !atmosphere_match)
-                    ui_message(ui, "Atmosphere version mismatch", "The running Atmosphere version is not 1.11.2. Update Atmosphere and reboot first.");
+                if (manifest && atmosphere_match != 1)
+                {
+                    char text[384];
+                    const char *format = "%s These boot patches are for Atmosphere %u.%u.%u. "
+                                         "Boot that version, or skip this step with B: many games run without it.";
+                    const char *reason = atmosphere_match < 0 ? "Could not verify the running Atmosphere version." :
+                                                                "The running Atmosphere version does not match.";
+                    if (ui->translate) { format = ui->translate(format); reason = ui->translate(reason); }
+                    snprintf(text, sizeof(text), format, reason,
+                             (unsigned)(manifest->atmosphere_version >> 16),
+                             (unsigned)((manifest->atmosphere_version >> 8) & 255),
+                             (unsigned)(manifest->atmosphere_version & 255));
+                    ui_message(ui, atmosphere_match < 0 ? "Atmosphere version unavailable" :
+                                                        "Atmosphere version mismatch", text);
+                }
                 else { job.boot.entry = entries[selected]; step = STEP_FINISH; }
                 break;
             }
@@ -323,7 +338,7 @@ int launcher_setup_run(struct ui *ui, const struct wine_nx_launcher_options *opt
                 }
                 break;
             }
-            selected = step == STEP_LOADER && updating && installed_loader == SETUP_BOOT_HOC ? 1 : 0;
+            selected = step == STEP_LOADER && hoc_offered ? 1 : 0;
             top = 0;
             ui_start_screen(ui);
             continue;

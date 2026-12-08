@@ -437,6 +437,9 @@ struct horizon_pipe
     unsigned int read_waiters;  /* threads waiting in can_read, so only they are signaled */
     unsigned int write_waiters; /* threads waiting in can_write */
     unsigned int client_cores;  /* request pipes: the cores their client thread is pinned to */
+    /* Request pipes: the connection whose server thread left while the client
+     * was quiet. The next request, or the client closing the pipe, starts one again. */
+    struct horizon_server_connection *parked;
     unsigned char buffer[HORIZON_PIPE_BUFFER_SIZE];
 };
 
@@ -3326,6 +3329,7 @@ struct horizon_server_object
     int sock_pending_events;        /* accumulated AFD_POLL_* bits not yet fetched */
     int sock_connect_status;        /* NTSTATUS for AFD_POLL_CONNECT_ERR */
     int sock_err_ticks;             /* consecutive poller ticks with SO_ERROR set */
+    unsigned int sock_rcvtimeo, sock_sndtimeo; /* SO_RCVTIMEO and SO_SNDTIMEO, in ms, as given */
     unsigned int mapping_flags;
     unsigned int mapping_access;
     unsigned int mapping_file_access;
@@ -3591,7 +3595,19 @@ struct horizon_mapping
 #ifdef WINE_NX_SWAP_POC
     unsigned char swap_unmapped, swap_managed, swap_excluded;
 #endif
+    /* A reservation that stands for a read-only view of a file, read on demand
+     * (horizon_lazy_file_view_wanted): where its first byte comes from. */
+    struct horizon_file_source *file;
+    off_t file_offset;
     struct rb_entry entry;
+};
+
+/* The file behind lazily read views, shared by every piece a view is split into
+ * and closed with the last of them. Only touched under mapping_mutex. */
+struct horizon_file_source
+{
+    int fd;
+    unsigned int refs;
 };
 
 #include "horizon_pool.h"
@@ -3822,13 +3838,15 @@ void horizon_memory_account( char *buffer, size_t size )
               reserved >> 20, sections >> 20, ranges, backed_ranges );
 }
 
+extern unsigned int horizon_lazy_file_views, horizon_lazy_file_chunks;
+
 void horizon_memory_pool_stats( char *buffer, size_t size )
 {
     pthread_mutex_lock( &mapping_mutex );
     pthread_mutex_lock( &section_pages_mutex );
     snprintf( buffer, size, "[MEMPOOL] arena_mb=%u arena_peak_mb=%u arena_reclaims=%llu pooled_allocs=%llu"
               " block_allocs=%llu shared_allocs=%llu backing_slots=%zu mapping_slots=%zu section_views=%llu"
-              " anchors=%u anchor_mb=%llu section_failures=%u",
+              " anchors=%u anchor_mb=%llu section_failures=%u file_views_on_demand=%u file_chunks_read=%u",
               (backing_pages.active_arenas + section_pages.active_arenas) * 2,
               (backing_pages.peak_arenas + section_pages.peak_arenas) * 2,
               backing_pages.reclaims + section_pages.reclaims,
@@ -3836,7 +3854,7 @@ void horizon_memory_pool_stats( char *buffer, size_t size )
               backing_pages.blocks + section_pages.blocks,
               backing_pages.shared + section_pages.shared,
               backing_pool.used, mapping_pool.used, section_view_maps, section_anchors,
-              section_anchor_bytes >> 20, section_failures );
+              section_anchor_bytes >> 20, section_failures, horizon_lazy_file_views, horizon_lazy_file_chunks );
     pthread_mutex_unlock( &section_pages_mutex );
     pthread_mutex_unlock( &mapping_mutex );
 }
@@ -4201,6 +4219,8 @@ static void horizon_pipe_destroy( struct horizon_pipe *pipe )
     __atomic_sub_fetch( &horizon_lifecycle.pipes, 1, __ATOMIC_RELAXED );
 }
 
+static void horizon_server_resume( struct horizon_server_connection *connection );
+
 static void horizon_pipe_release( struct horizon_pipe *pipe )
 {
     int destroy = 0;
@@ -4220,13 +4240,22 @@ static int horizon_pipe_close_r( struct _reent *r, void *fdptr )
     (void)r;
     if (!file) return 0;
 
+    struct horizon_server_connection *resume = NULL;
+
     pipe = file->pipe;
     pthread_mutex_lock( &pipe->mutex );
-    if (file->write_end) pipe->write_open = 0;
+    if (file->write_end)
+    {
+        pipe->write_open = 0;
+        /* The connection's server thread ends it when it sees the pipe closed. */
+        resume = pipe->parked;
+        pipe->parked = NULL;
+    }
     else pipe->read_open = 0;
     pthread_cond_broadcast( &pipe->can_read );
     pthread_cond_broadcast( &pipe->can_write );
     pthread_mutex_unlock( &pipe->mutex );
+    if (resume) horizon_server_resume( resume );
 
     free( file );
     *(struct horizon_pipe_file **)fdptr = NULL;
@@ -4267,6 +4296,7 @@ static void horizon_cond_wait_quit( pthread_cond_t *cond, pthread_mutex_t *mutex
 
 static ssize_t horizon_pipe_write_r( struct _reent *r, void *fdptr, const char *ptr, size_t len )
 {
+    struct horizon_server_connection *resume;
     struct horizon_pipe_file *file = *(struct horizon_pipe_file **)fdptr;
     struct horizon_pipe *pipe;
     unsigned int wake;
@@ -4311,7 +4341,10 @@ static ssize_t horizon_pipe_write_r( struct _reent *r, void *fdptr, const char *
         total += chunk;
     }
     wake = pipe->read_waiters;
+    resume = pipe->parked;
+    pipe->parked = NULL;
     pthread_mutex_unlock( &pipe->mutex );
+    if (resume) horizon_server_resume( resume );
     /* A signal is a system call on Horizon, so only for a waiting reader, and
      * after unlocking, or the reader wakes straight into this thread's lock and
      * the unlock becomes a second system call (2% of NFSU2's main thread). */
@@ -12017,6 +12050,10 @@ done:
 #define HORIZON_IOCTL_AFD_WINE_FIONBIO      0x00120344 /* NETWORK/209/BUFFERED */
 #define HORIZON_IOCTL_AFD_WINE_GETPEERNAME  0x00120360 /* NETWORK/216/BUFFERED */
 #define HORIZON_IOCTL_AFD_WINE_GET_SO_ERROR 0x00120378 /* NETWORK/222/BUFFERED */
+#define HORIZON_IOCTL_AFD_WINE_SET_SO_RCVTIMEO 0x0012039c /* NETWORK/231/BUFFERED */
+#define HORIZON_IOCTL_AFD_WINE_GET_SO_RCVTIMEO 0x001203a0 /* NETWORK/232/BUFFERED */
+#define HORIZON_IOCTL_AFD_WINE_GET_SO_SNDTIMEO 0x001203b4 /* NETWORK/237/BUFFERED */
+#define HORIZON_IOCTL_AFD_WINE_SET_SO_SNDTIMEO 0x001203b8 /* NETWORK/238/BUFFERED */
 /* The options a socket is given before it is bound; RakNet, which GOG Galaxy
  * runs, sets all five. */
 #define HORIZON_IOCTL_AFD_WINE_SET_SO_BROADCAST 0x00120374 /* NETWORK/221/BUFFERED */
@@ -12258,6 +12295,7 @@ static void horizon_report_async( const char *what, const struct horizon_async *
     snprintf( message, sizeof(message), "[ASYNC] %s: socket %04x %s by %04x, status %08x%s%s",
               what, async->sock,
               async->kind == HORIZON_ASYNC_ACCEPT_INTO ? "AcceptEx" :
+              async->kind == HORIZON_ASYNC_CONNECT ? "ConnectEx" :
               async->kind == HORIZON_ASYNC_ACCEPT ? "accept" :
               async->direction == HORIZON_ASYNC_READ ? "recv" : "send",
               async->owner_tid, status, async->port ? ", port" : "", async->data.event ? ", event" : "" );
@@ -12444,6 +12482,43 @@ static int horizon_sock_accept_async_locked( struct horizon_server_object *liste
     return horizon_sock_accept_output_locked( async, target );
 }
 
+/* ConnectEx waiting for its connection. Horizon's poll() does not report
+ * POLLOUT when a nonblocking connect completes, so it is asked as the
+ * WSAEventSelect poller asks: getpeername works once the socket is connected.
+ * The bsd service can show a stale SO_ERROR while the connect is still in
+ * flight, so an error has to stay a while (about 100 ms of polls) before the
+ * connect is declared failed. The data ConnectEx was given goes out once it is
+ * connected. Returns 1 once the async is ready for its thread. */
+static int horizon_sock_connect_async_locked( struct horizon_server_object *sock, struct horizon_async *async )
+{
+    struct sockaddr_in peer;
+    socklen_t peer_len = sizeof(peer), err_len;
+    int err = 0;
+
+    if (!getpeername( sock->file_fd, (struct sockaddr *)&peer, &peer_len ))
+    {
+        if (async->out && async->recv_len) send( sock->file_fd, async->out, async->recv_len, 0 );
+        free( async->out );
+        async->out = NULL;
+        horizon_trace( "[server] ConnectEx fd=%d connected\n", sock->file_fd );
+        horizon_async_ready( &horizon_asyncs, async, HORIZON_STATUS_SUCCESS, horizon_async_now() );
+        return 1;
+    }
+    err_len = sizeof(err);
+    if (getsockopt( sock->file_fd, SOL_SOCKET, SO_ERROR, &err, &err_len ) == -1) err = errno;
+    if (!err || err == EINPROGRESS || err == EALREADY)
+    {
+        async->connect_ticks = 0;
+        return 0;
+    }
+    if (++async->connect_ticks < 20) return 0;
+    free( async->out );
+    async->out = NULL;
+    horizon_trace( "[server] ConnectEx fd=%d failed errno=%d\n", sock->file_fd, err );
+    horizon_async_ready( &horizon_asyncs, async, horizon_sock_errno_status( err ), horizon_async_now() );
+    return 1;
+}
+
 /* The operations waiting on one socket, oldest first in each direction: a
  * recv or send whose socket is ready goes to its thread to be done, an accept
  * is done here. Returns whether any became ready. */
@@ -12458,6 +12533,11 @@ static int horizon_sock_poll_asyncs_locked( unsigned int handle, struct horizon_
         struct pollfd pfd;
 
         if (!async) continue;
+        if (async->kind == HORIZON_ASYNC_CONNECT)
+        {
+            if (horizon_sock_connect_async_locked( sock, async )) changed = 1;
+            continue;
+        }
         pfd.fd = sock->file_fd;
         /* AcceptEx that asked for the first data waits for it on the socket
          * the connection went into. */
@@ -13004,36 +13084,81 @@ static unsigned int horizon_sock_ioctl_create( unsigned int handle, const unsign
     return status;
 }
 
-static unsigned int horizon_sock_ioctl_connect( unsigned int handle, const unsigned char *data,
-                                                unsigned int data_size )
+/* connect() and ConnectEx: struct afd_connect_params, then the address, then
+ * the data ConnectEx sends once connected. connect() is synchronous: on a
+ * nonblocking socket it says WSAEWOULDBLOCK and the program waits for
+ * FD_CONNECT. ConnectEx is not: as server/sock.c does, a connection still
+ * being made goes pending and is finished by the poller. */
+static unsigned int horizon_sock_ioctl_connect( struct horizon_server_connection *connection,
+                                                const struct horizon_async_data *async_data,
+                                                const unsigned char *data, unsigned int data_size )
 {
+    unsigned int handle = async_data->handle;
     struct sockaddr_in sa;
-    unsigned int status;
-    int addr_len, fd, nonblocking, ret, err;
+    unsigned int status, send_len;
+    int addr_len, synchronous, fd, nonblocking, ret, err;
 
     if (data_size < 8 + 16) return HORIZON_STATUS_INVALID_PARAMETER;
     memcpy( &addr_len, data, sizeof(addr_len) );
-    if (8u + (unsigned int)addr_len > data_size) return HORIZON_STATUS_INVALID_PARAMETER;
+    memcpy( &synchronous, data + 4, sizeof(synchronous) );
+    if (addr_len < 0 || 8u + (unsigned int)addr_len > data_size) return HORIZON_STATUS_INVALID_PARAMETER;
+    send_len = data_size - 8 - addr_len;
 
     if ((status = horizon_server_get_sock_fd( handle, &fd, &nonblocking ))) return status;
     {
         struct horizon_server_object *object;
-        int v6only = 0;
+        int v6only = 0, datagram = 0;
 
         pthread_mutex_lock( &horizon_server_objects_mutex );
-        if (!horizon_server_find_sock_locked( handle, &object )) v6only = object->sock_v6only;
+        if (!horizon_server_find_sock_locked( handle, &object ))
+        {
+            v6only = object->sock_v6only;
+            datagram = object->sock_type == 2; /* SOCK_DGRAM */
+        }
         pthread_mutex_unlock( &horizon_server_objects_mutex );
         if ((status = horizon_ws_sockaddr_to_unix_for( data + 8, addr_len, &sa, v6only, 1 ))) return status;
+        /* Windows and Linux connect a UDP socket to port 0; Horizon's bsd
+         * service refuses it (EADDRNOTAVAIL). Wine's GetBestRoute2 does exactly
+         * that to learn the source address for a destination, and without it
+         * Steam's client finds no local address and never goes online. Nothing
+         * is sent by connecting a UDP socket, so port 9 (discard) stands in. */
+        if (datagram && !sa.sin_port) sa.sin_port = __builtin_bswap16( 9 );
     }
 
+    if (!synchronous) nonblocking = 1;
     if (!nonblocking) fcntl( fd, F_SETFL, 0 );
     ret = connect( fd, (struct sockaddr *)&sa, sizeof(sa) );
     err = ret ? errno : 0;
     status = ret ? horizon_sock_errno_status( err ) : HORIZON_STATUS_SUCCESS;
     if (!nonblocking) fcntl( fd, F_SETFL, O_NONBLOCK );
 
-    horizon_trace( "[server] WINE_CONNECT handle=%08x fd=%d port=%u nonblocking=%d ret=%d errno=%d -> status=%08x\n",
-                   handle, fd, (unsigned)((data[10] << 8) | data[11]), nonblocking, ret, err, status );
+    if (!synchronous && !ret && send_len) send( fd, data + 8 + addr_len, send_len, 0 );
+    if (!synchronous && ret && (err == EINPROGRESS || err == EALREADY || err == EWOULDBLOCK))
+    {
+        struct horizon_async *async;
+
+        pthread_mutex_lock( &horizon_server_objects_mutex );
+        if (!(async = horizon_server_async_create_locked( connection, async_data, HORIZON_ASYNC_WRITE,
+                                                          HORIZON_ASYNC_CONNECT )))
+            status = HORIZON_STATUS_NO_MEMORY;
+        else
+        {
+            if (send_len && (async->out = malloc( send_len )))
+            {
+                memcpy( async->out, data + 8 + addr_len, send_len );
+                async->recv_len = send_len;
+            }
+            async->state = HORIZON_ASYNC_QUEUED;
+            async->pending = 1;
+            status = HORIZON_STATUS_PENDING;
+            horizon_report_async( "pending", async, status );
+        }
+        pthread_mutex_unlock( &horizon_server_objects_mutex );
+        if (status == HORIZON_STATUS_PENDING) horizon_sock_poller_start();
+    }
+
+    horizon_trace( "[server] WINE_CONNECT handle=%08x fd=%d port=%u nonblocking=%d synchronous=%d ret=%d errno=%d -> status=%08x\n",
+                   handle, fd, (unsigned)((data[10] << 8) | data[11]), nonblocking, synchronous, ret, err, status );
     return status;
 }
 
@@ -13215,6 +13340,17 @@ static unsigned int horizon_sock_ioctl_setsockopt( unsigned int code, unsigned i
     {
         if (data_size < sizeof(value)) return HORIZON_STATUS_INVALID_PARAMETER;
         memcpy( &value, data, sizeof(value) );
+        /* Windows takes a buffer size of 0 (send or receive straight from the
+         * program's buffers); the console's sockets refuse it, as macOS does,
+         * where Wine's server also accepts it without passing it on. Steam's
+         * client sets SO_SNDBUF 0 on every socket and drops the socket when
+         * that fails. */
+        if (!value && (option == SO_SNDBUF || option == SO_RCVBUF))
+        {
+            horizon_trace( "[server] setsockopt handle=%08x option=%d value=0 accepted without the socket\n",
+                           handle, option );
+            return HORIZON_STATUS_SUCCESS;
+        }
     }
 
     if ((status = horizon_server_get_sock_fd( handle, &fd, NULL ))) return status;
@@ -13252,6 +13388,38 @@ static unsigned int horizon_sock_ioctl_getsockopt( unsigned int code, unsigned i
     memcpy( out, &value, sizeof(value) );
     *out_size = sizeof(value);
     return HORIZON_STATUS_SUCCESS;
+}
+
+/* SO_RCVTIMEO and SO_SNDTIMEO, which server/sock.c keeps for the socket and
+ * nothing here waits on yet: a program that sets them (Steam's client sets 60
+ * seconds on its sockets) only needs them taken and read back. */
+static unsigned int horizon_sock_ioctl_timeout( unsigned int code, unsigned int handle,
+                                                const unsigned char *in, unsigned int in_size,
+                                                unsigned char *out, unsigned int out_max, unsigned int *out_size )
+{
+    struct horizon_server_object *object;
+    unsigned int status, value = 0;
+    int set = code == HORIZON_IOCTL_AFD_WINE_SET_SO_RCVTIMEO || code == HORIZON_IOCTL_AFD_WINE_SET_SO_SNDTIMEO;
+    int receive = code == HORIZON_IOCTL_AFD_WINE_SET_SO_RCVTIMEO || code == HORIZON_IOCTL_AFD_WINE_GET_SO_RCVTIMEO;
+
+    if (set && in_size < sizeof(value)) return HORIZON_STATUS_INVALID_PARAMETER;
+    if (!set && out_max < sizeof(value)) return HORIZON_STATUS_BUFFER_TOO_SMALL;
+    if (set) memcpy( &value, in, sizeof(value) );
+    pthread_mutex_lock( &horizon_server_objects_mutex );
+    if (!(status = horizon_server_find_sock_locked( handle, &object )))
+    {
+        unsigned int *field = receive ? &object->sock_rcvtimeo : &object->sock_sndtimeo;
+
+        if (set) *field = value;
+        else value = *field;
+    }
+    pthread_mutex_unlock( &horizon_server_objects_mutex );
+    if (!status && !set)
+    {
+        memcpy( out, &value, sizeof(value) );
+        *out_size = sizeof(value);
+    }
+    return status;
 }
 
 /* What the program opened the socket as, kept by the server since the socket
@@ -13477,6 +13645,15 @@ static int horizon_server_handle_nsi_ioctl( struct horizon_server_connection *co
     if (reply.header.error)
         return horizon_server_write_reply( connection->reply_fd, &reply, sizeof(reply), NULL, 0 );
     horizon_server_ioctl_start( &request->async );
+    if (request->code == 0x00121010) /* IOCTL_NSIPROXY_WINE_CHANGE_NOTIFICATION */
+    {
+        /* NotifyAddrChange: the console's addresses do not change under a
+         * running program, so the request stays pending, as it does on a
+         * desktop whose network is steady. Refusing it made callers that
+         * watch for network changes give up on the network. */
+        reply.header.error = HORIZON_STATUS_PENDING;
+        return horizon_server_write_reply( connection->reply_fd, &reply, sizeof(reply), NULL, 0 );
+    }
     reply.header.error = horizon_nsi_ioctl( request->code, data, data_size, &output,
                                            request->header.reply_size, &size );
     reply.header.reply_size = size;
@@ -13512,7 +13689,7 @@ static int horizon_server_handle_ioctl( struct horizon_server_connection *connec
         break;
 
     case HORIZON_IOCTL_AFD_WINE_CONNECT:
-        status = horizon_sock_ioctl_connect( handle, data, data_size );
+        status = horizon_sock_ioctl_connect( connection, &request->async, data, data_size );
         break;
 
     case HORIZON_IOCTL_AFD_LISTEN:
@@ -13558,6 +13735,13 @@ static int horizon_server_handle_ioctl( struct horizon_server_connection *connec
     case HORIZON_IOCTL_AFD_WINE_GET_SO_SNDBUF:
     case HORIZON_IOCTL_AFD_WINE_GET_TCP_NODELAY:
         status = horizon_sock_ioctl_getsockopt( request->code, handle, out, out_max, &out_size );
+        break;
+
+    case HORIZON_IOCTL_AFD_WINE_SET_SO_RCVTIMEO:
+    case HORIZON_IOCTL_AFD_WINE_GET_SO_RCVTIMEO:
+    case HORIZON_IOCTL_AFD_WINE_SET_SO_SNDTIMEO:
+    case HORIZON_IOCTL_AFD_WINE_GET_SO_SNDTIMEO:
+        status = horizon_sock_ioctl_timeout( request->code, handle, data, data_size, out, out_max, &out_size );
         break;
 
     case HORIZON_IOCTL_AFD_POLL:
@@ -15950,6 +16134,59 @@ int horizon_server_sync_call( unsigned int tid, const void *message, const void 
     return 1;
 }
 
+/* Every Windows thread had a server thread of its own for as long as it lived,
+ * so a program could have only half the threads the system allows (96 for an
+ * application): a game beside Valve's client engine, which keeps about twenty
+ * of its own, could not start its physics threads. Most threads ask the server
+ * for nothing for long stretches (waits and events are answered in the
+ * client), so a server thread leaves after a quiet second and the next request
+ * starts one again. */
+#define HORIZON_SERVER_IDLE_MS 1000
+static volatile LONG horizon_server_parks, horizon_server_resumes;
+
+static void *horizon_server_thread( void *param );
+
+static int horizon_server_idle( struct horizon_server_connection *connection )
+{
+    struct horizon_pipe *pipe = connection->request_pipe;
+    u64 start;
+
+    if (!connection->thread || !pipe) return 0;
+    pthread_mutex_lock( &pipe->mutex );
+    start = armGetSystemTick();
+    while (pipe->write_open && !pipe->used)
+    {
+        if (armTicksToNs( armGetSystemTick() - start ) >= HORIZON_SERVER_IDLE_MS * 1000000ull)
+        {
+            pipe->parked = connection;
+            pthread_mutex_unlock( &pipe->mutex );
+            return 1;
+        }
+        pipe->read_waiters++;
+        horizon_cond_wait_quit( &pipe->can_read, &pipe->mutex );
+        pipe->read_waiters--;
+    }
+    pthread_mutex_unlock( &pipe->mutex );
+    return 0;
+}
+
+static void horizon_server_resume( struct horizon_server_connection *connection )
+{
+    pthread_t thread;
+    unsigned int tries = 0;
+
+    /* A new thread starts on the default core; it follows the client again. */
+    connection->core_mask = 0;
+    __atomic_add_fetch( &horizon_server_resumes, 1, __ATOMIC_RELAXED );
+    /* The client waits for this thread's reply, so there is no giving up: a
+     * thread slot frees when another server thread goes quiet. */
+    while ((errno = pthread_create( &thread, NULL, horizon_server_thread, connection )))
+    {
+        if (!tries++) wine_nx_runtime_trace( "[SERVER] no thread for a returning client yet; retrying" );
+        svcSleepThread( 10000000 );
+    }
+}
+
 static void *horizon_server_thread( void *param )
 {
     extern uint64_t wine_nx_request_begin(char, unsigned int, unsigned int, const char *, unsigned int,
@@ -15978,7 +16215,21 @@ static void *horizon_server_thread( void *param )
         struct horizon_server_request_header *header = (void *)message;
         unsigned char *request_data = NULL;
         int status = 0;
-        int ret = horizon_read_exact( connection->request_fd, message, sizeof(message) );
+        int ret;
+
+        if (horizon_server_idle( connection ))
+        {
+            /* Nothing of the connection is this thread's: it only leaves. */
+            if (__atomic_add_fetch( &horizon_server_parks, 1, __ATOMIC_RELAXED ) == 1)
+                wine_nx_runtime_trace( "[SERVER] a quiet client's server thread left; the next request starts one" );
+            horizon_server_current = NULL;
+            if (wine_nx_thread_unregister) wine_nx_thread_unregister();
+            horizon_zombie_reap( &horizon_server_zombies );
+            if ((zombie = malloc( sizeof(*zombie) )))
+                horizon_zombie_push( &horizon_server_zombies, zombie, pthread_self() );
+            return NULL;
+        }
+        ret = horizon_read_exact( connection->request_fd, message, sizeof(message) );
 
         if (ret <= 0) break;
         horizon_server_follow_client( connection );
@@ -17368,6 +17619,34 @@ static struct horizon_mapping *alloc_mapping( void *addr, size_t size, struct ho
     return mapping;
 }
 
+static struct horizon_file_source *file_source_ref( struct horizon_file_source *source )
+{
+    if (source) source->refs++;
+    return source;
+}
+
+static void file_source_release( struct horizon_file_source *source )
+{
+    if (!source || --source->refs) return;
+    close( source->fd );
+    free( source );
+}
+
+/* A piece of a view read on demand takes the file and its own offset in it. */
+static void inherit_file_source( struct horizon_mapping *piece, const struct horizon_mapping *from )
+{
+    if (!piece || !from->file) return;
+    piece->file = file_source_ref( from->file );
+    piece->file_offset = from->file_offset + ((char *)piece->addr - (char *)from->addr);
+}
+
+static void free_mapping( struct horizon_mapping *mapping )
+{
+    if (!mapping) return;
+    file_source_release( mapping->file );
+    horizon_object_free( &mapping_pool, mapping );
+}
+
 static VirtmemReservation *reserve_fixed_range_locked( void *addr, size_t size )
 {
     VirtmemReservation *reservation = virtmemAddReservation( addr, size );
@@ -18016,7 +18295,7 @@ static void swap_report_resident(void)
         else if (swap_pinned_locked( backing->code_addr, backing->size )) pinned += backing->size;
         else eligible += backing->size;
     }
-    for (i = 0; i < HORIZON_POOL_ARENAS; i++)
+    for (i = 0; i < backing_pages.capacity; i++)
         if (backing_pages.arenas[i].memory)
             pool_free += backing_pages.arenas[i].free_pages * HORIZON_POOL_PAGE;
     pthread_mutex_unlock( &mapping_mutex );
@@ -18093,12 +18372,18 @@ void horizon_swap_get_memory_info( unsigned long long *total, unsigned long long
 
 static struct horizon_backing *create_backing_locked( size_t size, int prot, int fd, off_t offset, int flags )
 {
+    static unsigned int object_failures, page_failures;
     struct horizon_backing *backing;
 
     if (check_code_memory_syscalls()) return NULL;
 
     if (!(backing = horizon_object_alloc( &backing_pool )))
     {
+        if (object_failures < 8)
+        {
+            ++object_failures;
+            horizon_trace( "[HMAP] backing metadata allocation failed size=0x%lx", (unsigned long)size );
+        }
         errno = ENOMEM;
         return NULL;
     }
@@ -18121,7 +18406,12 @@ static struct horizon_backing *create_backing_locked( size_t size, int prot, int
          * files. Retry once, and keep the genuine failure if still exhausted. */
         extern size_t wine_nx_sd_cache_reclaim(size_t) __attribute__((weak));
         extern size_t wine_nx_shader_ram_reclaim(size_t) __attribute__((weak));
-        size_t released = horizon_pages_trim(&backing_pages) + horizon_pages_trim(&section_pages);
+        size_t released = horizon_pages_trim( &backing_pages );
+        if (!pthread_mutex_trylock( &section_pages_mutex ))
+        {
+            released += horizon_pages_trim( &section_pages );
+            pthread_mutex_unlock( &section_pages_mutex );
+        }
         if (wine_nx_sd_cache_reclaim) released += wine_nx_sd_cache_reclaim(size);
         if (wine_nx_shader_ram_reclaim) released += wine_nx_shader_ram_reclaim(size);
         if (released)
@@ -18135,6 +18425,11 @@ static struct horizon_backing *create_backing_locked( size_t size, int prot, int
     }
     if (!backing->heap_addr)
     {
+        if (page_failures < 8)
+        {
+            ++page_failures;
+            horizon_trace( "[HMAP] backing page allocation failed size=0x%lx", (unsigned long)size );
+        }
         horizon_object_free( &backing_pool, backing );
         errno = ENOMEM;
         return NULL;
@@ -18259,6 +18554,7 @@ static int replace_reservation_mapping( struct horizon_mapping *mapping, char *s
             errno = ENOMEM;
             goto failed;
         }
+        inherit_file_source( left, mapping );
     }
 
     if (end < mapping_end)
@@ -18272,10 +18568,20 @@ static int replace_reservation_mapping( struct horizon_mapping *mapping, char *s
             errno = ENOMEM;
             goto failed;
         }
+        inherit_file_source( right, mapping );
     }
 
     list_remove_mapping( mapping );
-    if (map_range && map_backing_at( start, size, prot, -1, 0, MAP_PRIVATE | MAP_ANON, EINVAL ))
+    /* A view read on demand is filled from its file, into a private copy: the
+     * file is never written through it (horizon_lazy_file_view_wanted). */
+    if (map_range && mapping->file &&
+        map_backing_at( start, size, prot, mapping->file->fd,
+                        mapping->file_offset + (start - mapping_start), MAP_PRIVATE, EINVAL ))
+    {
+        list_add_mapping( mapping );
+        goto failed;
+    }
+    if (map_range && !mapping->file && map_backing_at( start, size, prot, -1, 0, MAP_PRIVATE | MAP_ANON, EINVAL ))
     {
         /* Keep the original reservation and tree entry on a failed commit.
          * Releasing them here turns a retry into an unrecoverable hole. */
@@ -18295,7 +18601,7 @@ static int replace_reservation_mapping( struct horizon_mapping *mapping, char *s
     if (left) list_add_mapping( left );
     if (right) list_add_mapping( right );
     remove_reservation( mapping->reservation );
-    horizon_object_free( &mapping_pool, mapping );
+    free_mapping( mapping );
     return 0;
 
 failed:
@@ -18303,12 +18609,12 @@ failed:
     if (right)
     {
         remove_reservation( right->reservation );
-        horizon_object_free( &mapping_pool, right );
+        free_mapping( right );
     }
     if (left)
     {
         remove_reservation( left->reservation );
-        horizon_object_free( &mapping_pool, left );
+        free_mapping( left );
     }
     errno = saved_errno;
     return -1;
@@ -18358,6 +18664,9 @@ static int protect_reservation_mapping( struct horizon_mapping *mapping, char *s
     if (end < mapping_end &&
         !(right = reservation_mapping_piece( end, mapping_end - end, mapping->prot )))
         goto failed;
+    inherit_file_source( left, mapping );
+    inherit_file_source( middle, mapping );
+    inherit_file_source( right, mapping );
 
 #ifdef WINE_NX_SWAP_POC
     if (left) { left->swap_managed = mapping->swap_managed; left->swap_excluded = mapping->swap_excluded; }
@@ -18370,7 +18679,7 @@ static int protect_reservation_mapping( struct horizon_mapping *mapping, char *s
     list_add_mapping( middle );
     if (right) list_add_mapping( right );
     remove_reservation( mapping->reservation );
-    horizon_object_free( &mapping_pool, mapping );
+    free_mapping( mapping );
     return 0;
 
 failed:
@@ -18378,17 +18687,17 @@ failed:
     if (right)
     {
         remove_reservation( right->reservation );
-        horizon_object_free( &mapping_pool, right );
+        free_mapping( right );
     }
     if (middle)
     {
         remove_reservation( middle->reservation );
-        horizon_object_free( &mapping_pool, middle );
+        free_mapping( middle );
     }
     if (left)
     {
         remove_reservation( left->reservation );
-        horizon_object_free( &mapping_pool, left );
+        free_mapping( left );
     }
     errno = saved_errno;
     return -1;
@@ -18417,7 +18726,7 @@ static int split_backing_mapping( struct horizon_mapping *mapping, char *start, 
         if (left)
         {
             release_backing( left->backing );
-            horizon_object_free( &mapping_pool, left );
+            free_mapping( left );
         }
         return -1;
     }
@@ -18433,12 +18742,12 @@ static int split_backing_mapping( struct horizon_mapping *mapping, char *start, 
         if (left)
         {
             release_backing( left->backing );
-            horizon_object_free( &mapping_pool, left );
+            free_mapping( left );
         }
         if (right)
         {
             release_backing( right->backing );
-            horizon_object_free( &mapping_pool, right );
+            free_mapping( right );
         }
         return -1;
     }
@@ -18449,7 +18758,7 @@ static int split_backing_mapping( struct horizon_mapping *mapping, char *start, 
     if (right) list_add_mapping( right );
 
     release_backing( mapping->backing );
-    horizon_object_free( &mapping_pool, mapping );
+    free_mapping( mapping );
     return 0;
 }
 
@@ -18491,24 +18800,24 @@ static struct horizon_mapping *split_backing_mapping_metadata( struct horizon_ma
     if (right) list_add_mapping( right );
     list_add_mapping( middle );
     release_backing( mapping->backing );
-    horizon_object_free( &mapping_pool, mapping );
+    free_mapping( mapping );
     return middle;
 
 failed:
     if (left)
     {
         release_backing( left->backing );
-        horizon_object_free( &mapping_pool, left );
+        free_mapping( left );
     }
     if (middle)
     {
         release_backing( middle->backing );
-        horizon_object_free( &mapping_pool, middle );
+        free_mapping( middle );
     }
     if (right)
     {
         release_backing( right->backing );
-        horizon_object_free( &mapping_pool, right );
+        free_mapping( right );
     }
     errno = ENOMEM;
     return NULL;
@@ -19064,7 +19373,7 @@ void horizon_release_native_code( void *token )
     {
         list_remove_mapping( mapping );
         remove_reservation( mapping->reservation );
-        horizon_object_free( &mapping_pool, mapping );
+        free_mapping( mapping );
     }
     pthread_mutex_unlock( &mapping_mutex );
     if (code->view) virtual_free_horizon_native( code->view );
@@ -19100,7 +19409,7 @@ static void *horizon_section_anchor( void *source, size_t size, void **token )
         const int saved_errno = errno;
 
         if (reservation) remove_reservation( reservation );
-        horizon_object_free( &mapping_pool, mapping );
+        free_mapping( mapping );
         section_failure( "anchor", addr, source, size, saved_errno );
         errno = saved_errno;
         return NULL;
@@ -19125,7 +19434,7 @@ static int horizon_section_unanchor( void *addr, void *source, size_t size, void
     }
     list_remove_mapping( mapping );
     if (mapping->reservation) remove_reservation( mapping->reservation );
-    horizon_object_free( &mapping_pool, mapping );
+    free_mapping( mapping );
     section_anchors--;
     section_anchor_bytes -= size;
     return 0;
@@ -19193,7 +19502,7 @@ static void free_section_range( struct horizon_mapping *mapping )
     if (mapping->section_state == SECTION_ALIASED)
         horizon_memfile_use( mapping->section, mapping->section_offset, mapping->size, -1 );
     horizon_memfile_unref( mapping->section );
-    horizon_object_free( &mapping_pool, mapping );
+    free_mapping( mapping );
 }
 
 /* A piece of a range being split, reserved on its own. An aliased piece of an
@@ -19350,25 +19659,28 @@ static int unmap_range_locked( void *addr, size_t size )
 
 static int map_anonymous_backings( void *addr, size_t size, int prot, int flags, int map_errno )
 {
+    const size_t min_chunk = (prot & PROT_EXEC) ? HORIZON_POOL_ARENA : HORIZON_ANON_RETRY_MIN;
+    size_t max_chunk = HORIZON_POOL_ARENA * 8;
     char *cursor = addr;
     char *end = cursor + size;
 
+#ifdef WINE_NX_SWAP_POC
+    if (horizon_swap_enabled() && (flags & MAP_PRIVATE) && !(prot & PROT_EXEC))
+        max_chunk = HORIZON_POOL_ARENA;
+#endif
     while (cursor < end)
     {
-        size_t chunk = min( (size_t)(end - cursor), HORIZON_POOL_ARENA * 8 );
-#ifdef WINE_NX_SWAP_POC
-        if (horizon_swap_enabled() && (flags & MAP_PRIVATE) && !(prot & PROT_EXEC))
-            chunk = min( chunk, HORIZON_POOL_ARENA );
-#endif
+        size_t chunk = min( (size_t)(end - cursor), max_chunk );
 
         while (map_backing_at( cursor, chunk, prot, -1, 0, flags, map_errno ))
         {
             int saved_errno = errno;
 
-            if (saved_errno == ENOMEM && chunk > HORIZON_POOL_ARENA)
+            if (saved_errno == ENOMEM && chunk > min_chunk)
             {
-                chunk = max( HORIZON_POOL_ARENA,
-                             (chunk / 2) & ~(HORIZON_POOL_PAGE - 1) );
+                /* Data mappings can use fragments smaller than a pool arena.
+                 * Avoid repeating failed large allocations in this range. */
+                max_chunk = chunk = max( min_chunk, (chunk / 2) & ~(HORIZON_POOL_PAGE - 1) );
                 continue;
             }
             if (cursor != addr && unmap_range_locked( addr, cursor - (char *)addr ))
@@ -19563,6 +19875,16 @@ static int add_reservation_mapping_locked( void *start, size_t size )
 #define HORIZON_LAZY_MAPPING_MIN   ((size_t)256 * 1024 * 1024)
 #define HORIZON_LAZY_MAPPING_CHUNK HORIZON_POOL_ARENA
 
+static __thread BOOL eager_anonymous_mappings;
+
+BOOL horizon_set_eager_anonymous_mappings( BOOL enabled )
+{
+    BOOL previous = eager_anonymous_mappings;
+
+    eager_anonymous_mappings = enabled;
+    return previous;
+}
+
 static int add_lazy_mapping_locked( void *start, size_t size, int prot )
 {
     struct horizon_mapping *mapping;
@@ -19571,6 +19893,116 @@ static int add_lazy_mapping_locked( void *start, size_t size, int prot )
     mapping = find_overlap_mapping( start, size );
     mapping->prot = prot;
     return 0;
+}
+
+/* Views of files read on demand. Horizon has no page cache, so a view of a file
+ * is a copy, and the copy was read from the card whole when the view was made.
+ * Ragnarok Online clients map their GRF archives -- gigabytes, mostly textures
+ * a session never draws -- through views of several megabytes each and read a
+ * few kilobytes out of each one: the card gave eleven gigabytes for the 29 MB
+ * the client read through ReadFile, and that was two and a half minutes of a
+ * four-and-a-half-minute start. A view read on demand is a reservation, as
+ * large anonymous mappings are (add_lazy_mapping_locked), that remembers its
+ * file; the first touch of a chunk reads that chunk alone into a private copy.
+ *
+ * Only views nothing can write through, of a real file, and large enough to be
+ * worth it: a write would have to reach the file, and a small view is read
+ * about as fast whole. The runtime turns it on per program
+ * (wine_nx_lazy_file_views), since a program that hands a view's address to a
+ * system call, which reads it without faulting, would see pages not read yet. */
+int wine_nx_lazy_file_views;
+#define HORIZON_LAZY_FILE_VIEW_MIN   ((size_t)1024 * 1024)
+#define HORIZON_LAZY_FILE_VIEW_CHUNK ((size_t)512 * 1024)
+unsigned int horizon_lazy_file_views, horizon_lazy_file_chunks;
+
+static BOOL horizon_lazy_file_view_wanted( int fd, size_t size, int prot )
+{
+    return wine_nx_lazy_file_views && fd != -1 && size >= HORIZON_LAZY_FILE_VIEW_MIN &&
+           !(prot & (PROT_WRITE | PROT_EXEC)) && (prot & PROT_READ) && !horizon_memfile_from_fd( fd );
+}
+
+static int add_lazy_file_mapping_locked( void *start, size_t size, int prot, int fd, off_t offset )
+{
+    struct horizon_file_source *source;
+    struct horizon_mapping *mapping;
+
+    if (!(source = malloc( sizeof(*source) )))
+    {
+        errno = ENOMEM;
+        return -1;
+    }
+    if ((source->fd = dup( fd )) == -1)
+    {
+        int saved_errno = errno;
+
+        free( source );
+        errno = saved_errno;
+        return -1;
+    }
+    source->refs = 1;
+    if (add_reservation_mapping_locked( start, size ))
+    {
+        int saved_errno = errno;
+
+        file_source_release( source );
+        errno = saved_errno;
+        return -1;
+    }
+    mapping = find_overlap_mapping( start, size );
+    mapping->prot = prot;
+    mapping->file = source;
+    mapping->file_offset = offset;
+    horizon_lazy_file_views++;
+    return 0;
+}
+
+static int add_lazy_file_mapping( void *start, size_t size, int prot, int fd, off_t offset )
+{
+    int ret;
+
+    virtmemLock();
+    ret = add_lazy_file_mapping_locked( start, size, prot, fd, offset );
+    virtmemUnlock();
+    return ret;
+}
+
+/* The parts of a buffer the program hands to a write that lie in views read on
+ * demand, touched before the write takes a lock or passes the buffer to a
+ * Horizon service. Such a view comes in on its first touch, and that reads the
+ * card through the SD cache: touched under the cache's own lock, as a buffered
+ * write copies it, the read waits for that lock forever; passed to the FS or
+ * socket service, which does not fault, the write fails. Only those parts: the
+ * rest of a bad buffer is the write's to refuse. Found under mapping_mutex and
+ * touched after it, since the fault takes it. */
+void horizon_touch_buffer( const void *buffer, size_t size )
+{
+    struct { const volatile char *start, *end; } ranges[8];
+    char *cursor = (char *)buffer, *end = cursor + size;
+    struct horizon_mapping *mapping;
+    unsigned int count = 0, i;
+
+    if (!wine_nx_lazy_file_views || !buffer || !size || end < cursor) return;
+    pthread_mutex_lock( &mapping_mutex );
+    while (cursor < end && count < ARRAY_SIZE(ranges) && (mapping = find_overlap_mapping( cursor, end - cursor )))
+    {
+        char *mapping_end = (char *)mapping->addr + mapping->size;
+
+        if (mapping->file && mapping->reservation)
+        {
+            ranges[count].start = max( cursor, (char *)mapping->addr );
+            ranges[count].end = min( end, mapping_end );
+            count++;
+        }
+        cursor = mapping_end;
+    }
+    pthread_mutex_unlock( &mapping_mutex );
+    for (i = 0; i < count; i++)
+    {
+        const volatile char *byte;
+
+        for (byte = ranges[i].start; byte < ranges[i].end; byte += 0x1000) (void)*byte;
+        (void)ranges[i].end[-1];
+    }
 }
 
 #ifdef WINE_NX_SWAP_POC
@@ -19634,7 +20066,8 @@ static BOOL horizon_commit_lazy_fault( unsigned long long address, unsigned int 
     int needed, saved_errno = errno;
     struct horizon_mapping *mapping;
     char *chunk_start, *chunk_end, *mapping_start, *mapping_end;
-    BOOL handled = FALSE;
+    size_t chunk;
+    BOOL handled = FALSE, from_file;
 
     if ((exception_class != 0x20 && exception_class != 0x21 &&
          exception_class != 0x24 && exception_class != 0x25) ||
@@ -19659,14 +20092,29 @@ static BOOL horizon_commit_lazy_fault( unsigned long long address, unsigned int 
 
     mapping_start = mapping->addr;
     mapping_end = mapping_start + mapping->size;
-    chunk_start = (char *)((uintptr_t)address & ~(uintptr_t)(HORIZON_LAZY_MAPPING_CHUNK - 1));
-    chunk_end = chunk_start + HORIZON_LAZY_MAPPING_CHUNK;
-    if (chunk_start < mapping_start) chunk_start = mapping_start;
-    if (chunk_end > mapping_end || chunk_end < chunk_start) chunk_end = mapping_end;
-    if (!replace_reservation_mapping( mapping, chunk_start, chunk_end - chunk_start,
-                                       mapping->prot, TRUE ))
-        handled = TRUE;
-    else
+    from_file = mapping->file != NULL;  /* the mapping is gone once replaced */
+    /* A file view reads less at a time because each chunk comes from the card. */
+    chunk = mapping->file ? HORIZON_LAZY_FILE_VIEW_CHUNK : HORIZON_LAZY_MAPPING_CHUNK;
+    for (;;)
+    {
+        chunk_start = (char *)((uintptr_t)address & ~(uintptr_t)(chunk - 1));
+        chunk_end = chunk_start + chunk;
+        if (chunk_start < mapping_start) chunk_start = mapping_start;
+        if (chunk_end > mapping_end || chunk_end < chunk_start) chunk_end = mapping_end;
+        if (!replace_reservation_mapping( mapping, chunk_start, chunk_end - chunk_start,
+                                           mapping->prot, TRUE ))
+        {
+            handled = TRUE;
+            if (from_file) horizon_lazy_file_chunks++;
+            goto done;
+        }
+        if (errno != ENOMEM || from_file || (mapping->prot & PROT_EXEC) ||
+            (size_t)(chunk_end - chunk_start) <= HORIZON_COMMIT_CHUNK)
+            break;
+        /* The original reservation is still intact. Retry around the faulting
+         * address with a smaller data block so the remaining pages stay lazy. */
+        chunk = HORIZON_COMMIT_CHUNK;
+    }
     {
         unsigned int count = __atomic_add_fetch( &failures, 1, __ATOMIC_RELAXED );
 
@@ -19767,7 +20215,10 @@ Result __wrap_svcCreateThread( Handle *handle, ThreadFunc entry, void *arg, void
         }
     }
     pthread_mutex_unlock( &mapping_mutex );
-    if (R_FAILED(rc))
+    /* A server thread for a returning client is retried until a slot frees:
+     * the first failures and then one in 256 are enough for the log. */
+    static unsigned int failures;
+    if (R_FAILED(rc) && (++failures <= 8 || !(failures % 256)))
     {
         u64 resource = 0;
         s64 used = -1, limit = -1;
@@ -19822,7 +20273,7 @@ static void *horizon_mmap_fixed( void *start, size_t size, int prot, int flags, 
         virtmemUnlock();
         if (ret) start = MAP_FAILED;
     }
-    else if (anonymous && size >= HORIZON_LAZY_MAPPING_MIN)
+    else if (anonymous && size >= HORIZON_LAZY_MAPPING_MIN && !eager_anonymous_mappings)
     {
         int ret;
 
@@ -19832,6 +20283,10 @@ static void *horizon_mmap_fixed( void *start, size_t size, int prot, int flags, 
         virtmemUnlock();
         if (ret) start = MAP_FAILED;
     }
+    /* A view that cannot be read on demand -- the file could not be kept open,
+     * say -- is read whole, as every view is without the option. */
+    else if (horizon_lazy_file_view_wanted( fd, size, prot ) && !add_lazy_file_mapping( start, size, prot, fd, offset ))
+        stage = "reserve file view read on demand";
     else
     {
         stage = "map backing";
@@ -19928,7 +20383,7 @@ static void *horizon_mmap_tryfixed( void *start, size_t size, int prot, int flag
         if (add_reservation_mapping_locked( start, size )) ret = MAP_FAILED;
         virtmemUnlock();
     }
-    else if (anonymous && size >= HORIZON_LAZY_MAPPING_MIN)
+    else if (anonymous && size >= HORIZON_LAZY_MAPPING_MIN && !eager_anonymous_mappings)
     {
         virtmemLock();
         if (add_lazy_mapping_locked( start, size, prot )) ret = MAP_FAILED;
@@ -19975,7 +20430,7 @@ static void *horizon_mmap_alloc( size_t size, int prot, int flags, int fd, off_t
     {
         ret = add_reservation_mapping_locked( addr, size );
     }
-    else if (anonymous && size >= HORIZON_LAZY_MAPPING_MIN)
+    else if (anonymous && size >= HORIZON_LAZY_MAPPING_MIN && !eager_anonymous_mappings)
     {
         ret = add_lazy_mapping_locked( addr, size, prot );
     }

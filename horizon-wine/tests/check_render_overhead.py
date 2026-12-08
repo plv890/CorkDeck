@@ -170,11 +170,12 @@ struct vk_device { void *vk_device; int (*p_vkFlushMappedMemoryRanges)(void *,un
 struct buffer {
     void *vk_memory, *map_ptr, *host_ptr;
     struct vk_device *vk_device;
-    int pinned, explicit_flush;
+    int pinned, explicit_flush, copy_on_flush;
     size_t map_length;
     unsigned map_access;
 };
 static unsigned wine_nx_gl_explicit_flushes;
+static size_t wine_nx_gl_copy_bytes;
 static int error;
 static void *clean_ptr; static size_t clean_size;
 static void set_gl_error(TEB *teb, int e) { error=e; }
@@ -198,6 +199,12 @@ int main(void) {
     flush_buffer(NULL,&b,0,4); assert(error==GL_INVALID_OPERATION);
     b.map_ptr=bytes; b.explicit_flush=0; error=0;
     flush_buffer(NULL,&b,0,4); assert(!error && wine_nx_gl_explicit_flushes==1);
+    b.pinned=0; b.copy_on_flush=1; b.map_ptr=bytes+64; b.host_ptr=bytes;
+    b.map_length=128; bytes[73]=42;
+    flush_buffer(NULL,&b,9,1);
+    assert(!error && bytes[9]==42 && wine_nx_gl_copy_bytes==1);
+    error=0; flush_buffer(NULL,&b,128,1);
+    assert(error==GL_INVALID_VALUE && wine_nx_gl_copy_bytes==1);
 }
 '''
 run('Pinned flush mapping offsets, bounds, overflow, unmapped and conservative fallback',prefix+function(s,'flush_buffer')+test)

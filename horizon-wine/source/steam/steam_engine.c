@@ -21,6 +21,7 @@ struct steam_engine_file {
   unsigned int remaining;
   int existing;
   FILE *stream;
+  uint64_t covered; /* bytes written by this attempt */
 };
 struct node {
   struct node *next;
@@ -328,8 +329,10 @@ static int write_chunks(void *opaque) {
     SDL_LockMutex(e->mutex);
     if (n->data) {
       e->view.queued_bytes -= n->chunk.original;
-      if (!error)
+      if (!error) {
         e->view.written += n->chunk.original;
+        f->covered += n->chunk.original;
+      }
       --f->remaining;
     }
     last = !f->remaining;
@@ -337,8 +340,12 @@ static int write_chunks(void *opaque) {
     SDL_UnlockMutex(e->mutex);
     free(n->data);
     n->data = NULL;
+    /* A file this attempt created and wrote end to end already has its size;
+     * setting it again is one more round trip to the card for every file. */
     if (!error && last &&
-        (fflush(f->stream) || ftruncate(fileno(f->stream), (off_t)f->size)))
+        (fflush(f->stream) ||
+         ((f->existing || f->covered != f->size) &&
+          ftruncate(fileno(f->stream), (off_t)f->size))))
       error = io_error();
     SDL_LockMutex(e->mutex);
     e->view.write_ms += SDL_GetTicks() - started;

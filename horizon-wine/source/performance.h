@@ -17,4 +17,6 @@ void wine_nx_perf_stop(void);
 int wine_nx_perf_read(char *out, size_t capacity);
 int wine_nx_perf_control(const char *action, char *out, size_t capacity);
 void wine_nx_perf_report(void);
+/* At each frame shown, by any graphics path. */
+void wine_nx_perf_frame(void);
 #endif

@@ -10,6 +10,7 @@
 #include <net/if_dl.h>
 #include <net/route.h>
 #include <netinet/in.h>
+#include <arpa/inet.h>
 #include <switch/services/bsd.h>
 #include <switch/services/nifm.h>
 
@@ -242,15 +243,87 @@ void horizon_network_free( struct horizon_network_snapshot *snapshot )
     memset( snapshot, 0, sizeof(*snapshot) );
 }
 
+extern void horizon_trace( const char *fmt, ... );
+
+/* The routing sysctl is not open to every Horizon process. When it refuses, the
+ * snapshot is built from what nifm says about the current connection: a loopback
+ * interface and one wireless or wired interface with its address and routes. */
+static int nifm_snapshot( struct horizon_network_snapshot *snapshot, int routes )
+{
+    NifmInternetConnectionType type = 0;
+    NifmInternetConnectionStatus state = 0;
+    u32 strength = 0, address = 0, mask = 0, gateway = 0, primary, secondary;
+    struct horizon_network_interface *iface;
+    struct horizon_network_route *route;
+    int connected = 0;
+    Result result;
+
+    if (R_FAILED( nifmInitialize( NifmServiceType_User ) )) return EIO;
+    result = nifmGetInternetConnectionStatus( &type, &strength, &state );
+    if (R_SUCCEEDED(result) && state == NifmInternetConnectionStatus_Connected &&
+        R_SUCCEEDED( nifmGetCurrentIpConfigInfo( &address, &mask, &gateway, &primary, &secondary ) ) && address)
+        connected = 1;
+    nifmExit();
+
+    snapshot->interfaces = calloc( 2, sizeof(*snapshot->interfaces) );
+    snapshot->addresses = calloc( 2, sizeof(*snapshot->addresses) );
+    snapshot->routes = calloc( 4, sizeof(*snapshot->routes) );
+    if (!snapshot->interfaces || !snapshot->addresses || !snapshot->routes) return ENOMEM;
+
+    iface = &snapshot->interfaces[snapshot->interface_count++];
+    strcpy( iface->name, "lo0" );
+    iface->index = 1;
+    iface->type = 24;
+    iface->mtu = 16384;
+    iface->up = iface->connected = 1;
+    snapshot->addresses[snapshot->address_count++] = (struct horizon_network_address){ 1, htonl( INADDR_LOOPBACK ), htonl( 0xff000000 ) };
+
+    iface = &snapshot->interfaces[snapshot->interface_count++];
+    /* Shown as a wired adapter even on Wi-Fi: a wireless one sends programs to
+     * wlanapi, which Wine only stubs, and Steam's client then keeps asking it
+     * for the link state instead of going online. The address is a fixed,
+     * locally administered one, so the machine looks the same every start. */
+    strcpy( iface->name, "eth0" );
+    iface->index = 2;
+    iface->type = 6;
+    iface->mtu = 1500;
+    iface->up = 1;
+    iface->connected = connected;
+    iface->speed = 1000000000ull;
+    {
+        static const unsigned char mac[6] = { 0x02, 0x4e, 0x58, 0x00, 0x00, 0x01 };
+
+        memcpy( iface->mac, mac, sizeof(mac) );
+    }
+    iface->mac_length = 6;
+    (void)type;
+    if (connected)
+        snapshot->addresses[snapshot->address_count++] = (struct horizon_network_address){ 2, address, mask };
+
+    if (!routes) return 0;
+    route = &snapshot->routes[snapshot->route_count++];
+    *route = (struct horizon_network_route){ 1, 0, 1, htonl( INADDR_LOOPBACK & 0xff000000 ), htonl( 0xff000000 ), 0 };
+    if (!connected) return 0;
+    route = &snapshot->routes[snapshot->route_count++];
+    *route = (struct horizon_network_route){ 2, 0, 0, address & mask, mask, 0 };
+    if (gateway)
+    {
+        route = &snapshot->routes[snapshot->route_count++];
+        *route = (struct horizon_network_route){ 2, 0, 0, 0, 0, gateway };
+    }
+    return 0;
+}
+
 int horizon_network_query( struct horizon_network_snapshot *snapshot, int routes )
 {
+    static int reported;
     unsigned char *buffer = NULL;
     size_t size;
     int error;
 
     memset( snapshot, 0, sizeof(*snapshot) );
     if (!serviceIsActive( bsdGetServiceSession() )) return ENETDOWN;
-    if ((error = read_table( NET_RT_IFLIST, &buffer, &size ))) return error;
+    if ((error = read_table( NET_RT_IFLIST, &buffer, &size ))) goto fallback;
     if (size)
     {
         snapshot->interfaces = calloc( size / sizeof(struct horizon_ifinfo) + 1, sizeof(*snapshot->interfaces) );
@@ -267,7 +340,13 @@ int horizon_network_query( struct horizon_network_snapshot *snapshot, int routes
         else error = parse_routes( buffer, size, snapshot );
     }
     free( buffer );
-    if (error) horizon_network_free( snapshot );
+    if (!error) return 0;
+
+fallback:
+    horizon_network_free( snapshot );
+    if (error == ENOMEM) return error;
+    if (!reported++) horizon_trace( "[network] routing tables unreadable (errno %d), using nifm\n", error );
+    if ((error = nifm_snapshot( snapshot, routes ))) horizon_network_free( snapshot );
     return error;
 }
 

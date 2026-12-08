@@ -21,6 +21,7 @@
 #include "../app/app_version.h"
 #include "../config_json.h"
 #include "../system_language.h"
+#include "../game_language.h"
 #include "../steam/steam_provider.h"
 #include "shell_strings.inc"
 
@@ -935,6 +936,40 @@ static void sh_settings_store( struct sh_settings *s, int id, int choice, const 
     }
 }
 
+/* A program's language: the console's, or one of the languages Steam names. */
+static const char *sh_game_language_label( const char *steam )
+{
+    const struct game_language *language = game_language_find( steam );
+
+    if (language) return language->name[sh.language == APP_LANG_RU];
+    return sh.language == APP_LANG_RU ? "Как в консоли" : "As the console";
+}
+
+static void sh_game_language_change( struct sh_settings *s )
+{
+    struct ui *ui = &s->l->ui;
+    struct ui_row rows[GAME_LANGUAGE_COUNT + 1];
+    struct ui_list list = {0};
+    const char *current = s->resolved.values[APP_SET_GAME_LANGUAGE].chosen_text;
+    size_t i;
+
+    memset( rows, 0, sizeof(rows) );
+    snprintf( rows[0].label, sizeof(rows[0].label), "%s", sh_game_language_label( NULL ) );
+    for (i = 0; i < GAME_LANGUAGE_COUNT; i++)
+    {
+        snprintf( rows[i + 1].label, sizeof(rows[i + 1].label), "%s", game_languages[i].name[sh.language == APP_LANG_RU] );
+        snprintf( rows[i + 1].value, sizeof(rows[i + 1].value), "%s", game_languages[i].locale );
+        if (!strcmp( current, game_languages[i].steam )) list.selection = (int)i + 1;
+    }
+    if (ui_list_run( ui, &list, app_setting_def( APP_SET_GAME_LANGUAGE )->name[sh.language], s->p->title,
+                     rows, (int)GAME_LANGUAGE_COUNT + 1, 0 ) == UI_ACTION_CHOOSE)
+    {
+        if (list.selection > 0) sh_settings_store( s, APP_SET_GAME_LANGUAGE, 0, game_languages[list.selection - 1].steam );
+        else sh_settings_store( s, APP_SET_GAME_LANGUAGE, -1, NULL );
+    }
+    ui_start_screen( ui );
+}
+
 static void sh_settings_change( struct sh_settings *s, int id )
 {
     struct launcher *l = s->l;
@@ -994,6 +1029,11 @@ static void sh_settings_change( struct sh_settings *s, int id )
         if (!launcher_platform_prompt( sh_tr( "Arguments" ), line, edited, sizeof(edited) )) return;
         if (edited[0]) write_line( path, edited );
         else remove( path );
+        return;
+    }
+    if (id == APP_SET_GAME_LANGUAGE)
+    {
+        sh_game_language_change( s );
         return;
     }
     def = app_setting_def( id );
@@ -1089,7 +1129,8 @@ static void sh_settings_draw( struct sh_settings *s )
 
             label = app_setting_def( id )->name[sh.language];
             value = app_setting_value_label( &s->resolved, id, sh.language );
-            if (!value[0]) value = sh_tr( "Newest installed" );
+            if (id == APP_SET_GAME_LANGUAGE) value = sh_game_language_label( value );
+            else if (!value[0]) value = sh_tr( "Newest installed" );
             source = app_setting_layer_name( v->source, sh.language );
             if (v->source == APP_LAYER_PROFILE || v->source == APP_LAYER_GLOBAL) source_color = SH_BLUE;
             if (v->source >= APP_LAYER_LIMIT) source_color = SH_AMBER;
@@ -1843,6 +1884,49 @@ static int sh_legacy_steam( struct launcher *l, struct program *p )
     return ui_confirm( ui, sh_tr( "Steam library" ), text, sh_tr( "Play anyway" ) ) ? 0 : -1;
 }
 
+/* Steam engine: a program whose protection asks for the running Steam client gets
+ * Valve's own client engine. Its files come out of the package of Valve's
+ * current Windows client, fetched from Valve's update server the first time a
+ * program needs them and checked file by file. Returns -1 when the user chose
+ * not to start, 0 to go on. */
+static int sh_steam_engine( struct launcher *l, struct program *p )
+{
+    struct ui *ui = &l->ui;
+    const char *root = l->options->runtime_dir;
+    char folder[1024], target[1100], text[600];
+    unsigned int error = 0, i;
+    int choice, sixty_four = p->machine == 0x8664;
+
+    if (p->machine != 0x014c && !sixty_four) return 0;
+    choice = launcher_steam_engine_choice( root, p->path );
+    if (!choice || (choice < 0 && !steam_engine_program( p->path ))) return 0;
+    if (steam_engine_ready_for( root, sixty_four )) return 0;
+    launcher_log( "[SHELL] \"%s\" needs Valve's %s Steam client engine; fetching it",
+                  p->title, sixty_four ? "x64" : "x86" );
+    error = steam_prerequisites_fetch_ui( ui, root, STEAM_PREREQ_STEAM_ENGINE );
+    if (error == STEAM_PREREQ_CANCELLED) return -1;
+    if (!error && !steam_engine_folder( root, folder )) error = STEAM_PREREQ_PATH;
+    for (i = 0; !error && i < STEAM_ENGINE_FILES; i++)
+    {
+        snprintf( target, sizeof(target), "%s/%s", folder, steam_engine_files[i].name );
+        error = steam_prereq_extract( root, STEAM_PREREQ_STEAM_ENGINE, steam_engine_files[i].name, target,
+                                      steam_engine_files[i].size, steam_engine_files[i].sha256 );
+    }
+    /* Sixty-five megabytes for fifty: the package is not kept. */
+    if (!error) steam_prereq_discard( root, STEAM_PREREQ_STEAM_ENGINE );
+    if (!error && !steam_engine_ready_for( root, sixty_four )) error = STEAM_PREREQ_PROBE_MISSING;
+    launcher_log( "[SHELL] Valve's Steam client engine for \"%s\": error %u", p->title, error );
+    if (!error)
+    {
+        ui_toast( ui, "The Steam client engine was added", 3000 );
+        return 0;
+    }
+    snprintf( text, sizeof(text),
+              sh_tr( "This game is protected by Steam and needs Valve's Steam client engine, which could not be added: error %u. Check the internet connection and press Play again." ),
+              error );
+    return ui_confirm( ui, sh_tr( "Steam client engine" ), text, sh_tr( "Play anyway" ) ) ? 0 : -1;
+}
+
 /* Returns 1 with target set when the program is to start. */
 static int sh_app_page( struct launcher *l, int index, char *target, size_t size )
 {
@@ -1895,7 +1979,8 @@ static int sh_app_page( struct launcher *l, int index, char *target, size_t size
                                     sh_tr( "The program's file is not where it was. Connect its drive, or use Manage > Locate the program." ) );
                     else
                     {
-                        if (!sh_legacy_steam( l, p ) && !sh_dependencies( l, p ) && start_program( l, p, target, size )) return 1;
+                        if (!sh_legacy_steam( l, p ) && !sh_steam_engine( l, p ) && !sh_dependencies( l, p ) &&
+                            start_program( l, p, target, size )) return 1;
                     }
                     ui_start_screen( ui );
                 }

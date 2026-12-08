@@ -147,6 +147,24 @@ static void written_reads_back( void )
         assert( app_settings_set_profile( &kv, APP_SET_VERBOSE, 0, NULL ) && !strcmp( kv.text, "verbose=0\n" ) );
         assert( !app_settings_set_profile( &kv, APP_SET_LANGUAGE, 1, NULL ) );
         assert( !app_settings_set_profile( &kv, APP_SET_DXVK_VERSION, 0, "not a version" ) );
+        /* A program's language is one Steam names, and nothing else. */
+        kv.text[0] = 0;
+        kv.size = 0;
+        assert( !app_settings_set_profile( &kv, APP_SET_GAME_LANGUAGE, 0, "klingon" ) );
+        assert( !app_settings_set_profile( &kv, APP_SET_GAME_LANGUAGE, 0, "2.7.1" ) );
+        assert( app_settings_set_profile( &kv, APP_SET_GAME_LANGUAGE, 0, "japanese" ) &&
+                !strcmp( kv.text, "game-language=japanese\n" ) );
+        {
+            struct app_settings s;
+
+            app_settings_resolve( &s, NULL, &kv, NULL, NULL, NULL );
+            assert( !strcmp( s.values[APP_SET_GAME_LANGUAGE].text, "japanese" ) );
+            assert( s.values[APP_SET_GAME_LANGUAGE].source == APP_LAYER_PROFILE );
+            assert( launcher_kv_set( &kv, "game-language", "3.1.1" ) );
+            app_settings_resolve( &s, NULL, &kv, NULL, NULL, NULL );
+            assert( !s.values[APP_SET_GAME_LANGUAGE].text[0] && s.values[APP_SET_GAME_LANGUAGE].source == APP_LAYER_DEFAULT );
+        }
+        assert( app_settings_set_profile( &kv, APP_SET_GAME_LANGUAGE, -1, NULL ) && launcher_kv_empty( &kv ) );
     }
 }
 

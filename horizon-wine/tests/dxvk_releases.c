@@ -75,6 +75,27 @@ int main(void)
     check( root, 0, 0x8664, "3.0", "3.0", 0, 0 );
     check( root, 0, 0x8664, "99.0-rc1", "99.0-rc1", 1, 0 );
     check( root, 0, 0x014c, "", "", 0, 0 );
+    /* Bundled 32-bit DXVK is d3d9 alone; Direct3D 10/11 need a release beside it. */
+    dll( root, "dxvk/versions/3.1.1", "d3d9.dll", 0x014c );
+    assert( !dxvk_payload_has_d3d11( DXVK_SOURCE_OFFICIAL, root, 0x014c, "3.1.1" ) );
+    dll( root, "dxvk/versions/3.1.1", "d3d11.dll", 0x014c );
+    assert( !dxvk_payload_has_d3d11( DXVK_SOURCE_OFFICIAL, root, 0x014c, "3.1.1" ) );
+    dll( root, "dxvk/versions/3.1.1", "dxgi.dll", 0x014c );
+    assert( dxvk_payload_has_d3d11( DXVK_SOURCE_OFFICIAL, root, 0x014c, "3.1.1" ) );
+    assert( !dxvk_payload_has_d3d11( DXVK_SOURCE_OFFICIAL, root, 0x014c, "" ) );
+    assert( !dxvk_payload_has_d3d11( DXVK_SOURCE_OFFICIAL, root, 0x014c, "../x" ) );
+    snprintf( path, sizeof(path), "%s/drive_c/dxvk/versions/3.1.1", root );
+    remove_tree( path );
+    {
+        /* The bundled 32-bit d3d9 has no manifest: it takes the 64-bit payload's version. */
+        char version[32];
+        dll( root, "dxvk", "d3d9.dll", 0x014c );
+        assert( dxvk_root_version( DXVK_SOURCE_OFFICIAL, root, 0x014c, version, sizeof(version) ) &&
+                !strcmp( version, "3.0b" ) );
+        snprintf( path, sizeof(path), "%s/drive_c/dxvk/d3d9.dll", root );
+        assert( !unlink( path ) );
+    }
+    check( root, 0, 0x014c, "", "", 0, 0 );
     dll( root, "dxvk/versions/0.9", "d3d9.dll", 0x014c );
     check( root, 0, 0x014c, "", "", 0, 0 );
     dll( root, "dxvk/versions/1.9", "d3d9.dll", 0x014c );

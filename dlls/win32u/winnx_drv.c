@@ -37,6 +37,8 @@ extern void *wine_nx_fb_lock( int *width, int *height, int *stride_px );
 extern void  wine_nx_fb_unlock( void );
 extern void  wine_nx_fb_present( void );
 extern int   wine_nx_pointer_poll( int *x, int *y, unsigned int *buttons );
+extern int   wine_nx_input_service_acquire(void);
+extern void  wine_nx_input_service_release(void);
 extern int   wine_nx_pointer_take( int *x, int *y, unsigned int *buttons, unsigned int *pressed,
                                    unsigned int *released );
 extern void  wine_nx_pointer_set_pos( int x, int y );
@@ -92,15 +94,21 @@ static void nxdrv_trace_hot( const char *fmt, int a, int b, int c, int d );
 static void *wine_nx_input_thread( void *arg )
 {
     (void)arg;
-    while (!__atomic_load_n( &wine_nx_input_thread_quit, __ATOMIC_ACQUIRE ))
+    /* Keep the HID shared memory mapped until the last background poll. */
+    if (wine_nx_input_service_acquire())
     {
-        unsigned int buttons;
-        int x, y;
+        while (!__atomic_load_n( &wine_nx_input_thread_quit, __ATOMIC_ACQUIRE ))
+        {
+            unsigned int buttons;
+            int x, y;
 
-        wine_nx_pointer_poll( &x, &y, &buttons );
-        wine_nx_fb_present();
-        usleep( 16000 );
+            wine_nx_pointer_poll( &x, &y, &buttons );
+            wine_nx_fb_present();
+            usleep( 16000 );
+        }
+        wine_nx_input_service_release();
     }
+    else nxdrv_trace( "[NXINPUT] could not acquire the input service", 0, 0, 0, 0 );
     __atomic_store_n( &wine_nx_input_thread_ended, 1, __ATOMIC_RELEASE );
     return NULL;
 }

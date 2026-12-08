@@ -90,6 +90,8 @@ static int wine_nx_runtime_verbose;
 static void *wine_nx_fb_lock(int *w, int *h, int *stride) { *w = *stride = 320; *h = 300; return framebuffer; }
 static void wine_nx_fb_unlock(void) {}
 static void wine_nx_fb_present(void) { presents++; }
+static int wine_nx_input_service_acquire(void) { return 0; }
+static void wine_nx_input_service_release(void) {}
 static int wine_nx_pointer_poll(int *x, int *y, unsigned int *buttons) { *x = *y = 0; *buttons = 0; return 0; }
 static void window_surface_lock(struct window_surface *s) {}
 static void window_surface_unlock(struct window_surface *s) {}

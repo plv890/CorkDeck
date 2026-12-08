@@ -40,6 +40,7 @@
 #define HORIZON_ASYNC_IO          0  /* a recv or send, which the client does */
 #define HORIZON_ASYNC_ACCEPT      1  /* accept(): the server makes a new socket */
 #define HORIZON_ASYNC_ACCEPT_INTO 2  /* AcceptEx: the server accepts into the socket given */
+#define HORIZON_ASYNC_CONNECT     3  /* ConnectEx: the server waits for the connection to be made */
 
 #define HORIZON_ASYNC_STATUS_ALERTED   0x00000101u  /* the operation is to be done now */
 #define HORIZON_ASYNC_STATUS_CANCELLED 0xc0000120u
@@ -88,6 +89,7 @@ struct horizon_async
     int kind;
     unsigned int accept_into;  /* the socket accepted into (AcceptEx) */
     int accepted;              /* AcceptEx has its connection and waits for the first data */
+    int connect_ticks;         /* ConnectEx: polls in a row that saw the socket in error */
     unsigned int recv_len, local_len, out_size;
     unsigned char *out;        /* what get_async_result hands back */
     unsigned int out_status;

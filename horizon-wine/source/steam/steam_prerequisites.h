@@ -3,7 +3,7 @@
 #include <stdint.h>
 /* Deliberately separate from game installation and the execution runtime. */
 /* The third package is not Microsoft's and has no architecture: Valve's client libraries. */
-enum steam_prereq_arch { STEAM_PREREQ_X86, STEAM_PREREQ_X64, STEAM_PREREQ_STEAM_CLIENT };
+enum steam_prereq_arch { STEAM_PREREQ_X86, STEAM_PREREQ_X64, STEAM_PREREQ_STEAM_CLIENT, STEAM_PREREQ_STEAM_ENGINE };
 enum steam_prereq_error { STEAM_PREREQ_FILESYSTEM=3401, STEAM_PREREQ_NETWORK,
     STEAM_PREREQ_INTEGRITY, STEAM_PREREQ_SPACE, STEAM_PREREQ_CANCELLED,
     STEAM_PREREQ_PATH, STEAM_PREREQ_PROBE_MISSING, STEAM_PREREQ_BUSY };

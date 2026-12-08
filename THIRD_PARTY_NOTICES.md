@@ -1,5 +1,17 @@
 # Third-party notices for the Steam integration
 
+CorkDeck builds the x86 and x64 Steam startup helpers from
+`horizon-wine/assets/steamworks/source/corkdeck-engine-start.c`. The modified
+Wine loaders use the Wine source and configuration in this tree, including
+`dlls/ntdll/loader.c`. See `LICENSE`, `COPYING.LIB` and the notices under
+`horizon-wine/assets/steamworks`. These CorkDeck components are embedded in the
+application.
+
+The separately downloaded Steam client runtime remains Valve's proprietary
+software. CorkDeck fetches the required libraries from Valve's official update
+service and checks the downloaded bytes against the catalog. The release does
+not redistribute those Valve files.
+
 The Steam provider implementation is original code under Autorun's existing license.
 No GameNative or DepotDownloader GPL code is incorporated.
 SteamKit and node-steam-session were inspected as protocol references only.

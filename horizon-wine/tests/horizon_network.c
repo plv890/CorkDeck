@@ -35,6 +35,8 @@ static const unsigned char captured_route[248] =
     [0xe4]=0x10,0x02,0x00,0x00,0xc0,0xa8,0x1f,0xb8
 };
 
+static int traced;
+void horizon_trace(const char *fmt, ...) { traced++; }
 int *__errno(void) { return &test_errno; }
 void __assert_func(const char *file, int line, const char *function, const char *expression)
 { printf("%s:%d %s: %s\n",file,line,function,expression); abort(); }
@@ -146,13 +148,17 @@ int main(void)
     if_table[22]=2;
     assert(!horizon_network_query(&snapshot,0) && snapshot.interfaces[0].speed==7200000000ULL);
     horizon_network_free(&snapshot);
+    /* A table that does not parse gives the nifm view: loopback and wl0. */
     if_table[22]=255;
-    assert(horizon_network_query(&snapshot,0)==EIO && !snapshot.interfaces);
+    assert(!horizon_network_query(&snapshot,0) && snapshot.interface_count==2 && !strcmp(snapshot.interfaces[1].name,"eth0") && snapshot.interfaces[1].type==6 && snapshot.interfaces[1].mac_length==6);
+    horizon_network_free(&snapshot);
     if_table[22]=0;
     if_table[23]=63;
-    assert(horizon_network_query(&snapshot,0)==EIO && !snapshot.interfaces);
+    assert(!horizon_network_query(&snapshot,0) && snapshot.interface_count==2 && !nifm_refs);
+    horizon_network_free(&snapshot);
     if_table[23]=255;
-    assert(horizon_network_query(&snapshot,0)==EIO && !snapshot.interfaces);
+    assert(!horizon_network_query(&snapshot,0) && snapshot.interface_count==2);
+    horizon_network_free(&snapshot);
     if_table[23]=96;
     for(size_t size=1;size<if_size;size++)
     {
@@ -171,7 +177,16 @@ int main(void)
         if_table[i]^=0xff;
     }
     native_error=EIO;
-    assert(horizon_network_query(&snapshot,1)==EIO && !snapshot.interfaces);
+    assert(!horizon_network_query(&snapshot,1) && snapshot.interface_count==2 && snapshot.address_count==2 &&
+           snapshot.addresses[1].address==0x0a01a8c0 && snapshot.addresses[1].mask==0x00ffffff &&
+           snapshot.route_count==3 && snapshot.routes[2].gateway==0x0101a8c0 && !snapshot.routes[2].mask &&
+           snapshot.routes[1].prefix==0x0001a8c0 && snapshot.interfaces[1].connected && !nifm_refs && traced==1);
+    horizon_network_free(&snapshot);
+    nifm_result=1;
+    assert(!horizon_network_query(&snapshot,1) && snapshot.interface_count==2 && snapshot.address_count==1 &&
+           snapshot.route_count==1 && !snapshot.interfaces[1].connected && !nifm_refs);
+    horizon_network_free(&snapshot);
+    nifm_result=0;
     native_error=0; if_size=route_size=0;
     assert(!horizon_network_query(&snapshot,1) && !snapshot.interface_count);
     horizon_network_free(&snapshot);

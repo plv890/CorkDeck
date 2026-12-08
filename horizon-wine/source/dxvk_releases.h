@@ -57,6 +57,7 @@ enum dxvk_result dxvk_install_release( enum dxvk_source source, const char *runt
                                        dxvk_progress_callback progress, void *opaque );
 int dxvk_release_installed( enum dxvk_source source, const char *runtime_dir, unsigned short machine, const char *version );
 int dxvk_root_version( enum dxvk_source source, const char *runtime_dir, unsigned short machine, char *version, size_t size );
+int dxvk_payload_has_d3d11( enum dxvk_source source, const char *runtime_dir, unsigned short machine, const char *version );
 void dxvk_resolve_version( enum dxvk_source source, const char *runtime_dir, unsigned short machine, const char *requested,
                            struct dxvk_version *selected );
 const char *dxvk_result_message( enum dxvk_result result );

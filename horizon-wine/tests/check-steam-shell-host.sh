@@ -18,6 +18,16 @@ done
 for file in "$root"/source/steam/*.c "$root"/source/app/*.c "$root"/source/shell/*.c; do
     [ -f "$file" ] && common="$common $file"
 done
+cat > "$build/dxvk_payload_stub.c" <<'EOF'
+#include "dxvk_releases.h"
+int dxvk_payload_has_d3d11( enum dxvk_source source, const char *runtime_dir,
+                           unsigned short machine, const char *version )
+{
+    (void)source; (void)runtime_dir; (void)machine; (void)version;
+    return 0;
+}
+EOF
+common="$common $build/dxvk_payload_stub.c"
 for target in launcher steam-adapter; do
     if [ "$target" = launcher ]; then
         sources="$root/tests/launcher_host.c $root/source/launcher.c"

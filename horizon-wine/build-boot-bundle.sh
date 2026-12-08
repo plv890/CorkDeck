@@ -5,14 +5,15 @@ root="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 horizon_wine="$root/horizon-wine"
 work="$horizon_wine/toolchains/boot-payloads"
 output="${1:-$work/bundle}"
-ams_rev=5388824be146a89619e8d641acd64599cf1c5f62
-hoc_release_rev=a6f1732e1d96577a8009d47c9b98e018080f3fe7
-hoc_loader_rev=d9906a794c6015a892c60744d520faf793d22549
-ams="$work/atmosphere"
-hoc="$work/hoc"
-hoc_ams="$work/atmosphere-hoc"
-release="$work/atmosphere-1.11.2.zip"
-hoc_dist="$work/hoc-2.5.1.zip"
+ams_rev=4e3f37038d9e82dde7054897213ab32b2ecf651f
+libnx_rev=20cbcfd90567f7bf84df7725f27e345e2164fa6b
+hoc_rev=d7c9ad8515abf8513e0e52d47fb769e3b18322db
+ams="$work/atmosphere-1.12.2"
+hoc="$work/hoc-2.6.1"
+hoc_ams="$work/atmosphere-hoc-1.12.2-2.6.1"
+release="$work/atmosphere-1.12.2.zip"
+libnx="$work/libnx-20cbcfd"
+hoc_dist="$work/hoc-2.6.1.zip"
 build=out/nintendo_nx_arm64_armv8a/release
 
 for tool in git make hactool python3 curl; do
@@ -20,25 +21,20 @@ for tool in git make hactool python3 curl; do
 done
 
 mkdir -p "$work" "$output"
+if [ ! -d "$libnx/.git" ]; then
+    git init "$libnx"
+    git -C "$libnx" fetch --depth 1 https://github.com/switchbrew/libnx.git "$libnx_rev"
+    git -C "$libnx" checkout --detach FETCH_HEAD
+fi
+[ "$(git -C "$libnx" rev-parse HEAD)" = "$libnx_rev" ] || { echo 'libnx revision mismatch' >&2; exit 1; }
 if [ ! -d "$ams/.git" ]; then
-    git clone --depth 1 --branch 1.11.2 https://github.com/Atmosphere-NX/Atmosphere.git "$ams"
+    git clone --depth 1 --branch 1.12.2 https://github.com/Atmosphere-NX/Atmosphere.git "$ams"
 fi
 if [ ! -d "$hoc/.git" ]; then
-    git clone --depth 40 --branch 2.5.1 https://github.com/Horizon-OC/Horizon-OC.git "$hoc"
+    git clone --depth 1 --branch 2.6.1 https://github.com/Horizon-OC/Horizon-OC.git "$hoc"
 fi
 [ "$(git -C "$ams" rev-parse HEAD)" = "$ams_rev" ] || { echo 'Atmosphere revision mismatch' >&2; exit 1; }
-[ "$(git -C "$hoc" rev-parse 2.5.1)" = "$hoc_release_rev" ] || { echo 'HOC release tag mismatch' >&2; exit 1; }
-if [ "$(git -C "$hoc" rev-parse HEAD)" = "$hoc_release_rev" ]; then
-    git -C "$hoc" cat-file -e "$hoc_loader_rev^{commit}" || git -C "$hoc" fetch --depth 1 origin "$hoc_loader_rev"
-    git -C "$hoc" checkout --detach "$hoc_loader_rev"
-fi
-[ "$(git -C "$hoc" rev-parse HEAD)" = "$hoc_loader_rev" ] || { echo 'HOC loader source mismatch' >&2; exit 1; }
-if git -C "$hoc" diff --quiet && git -C "$hoc" diff --cached --quiet; then
-    git -C "$hoc" apply --check "$horizon_wine/mesosphere/hoc-2.5.1-version.patch"
-    git -C "$hoc" apply "$horizon_wine/mesosphere/hoc-2.5.1-version.patch"
-else
-    git -C "$hoc" apply --reverse --check "$horizon_wine/mesosphere/hoc-2.5.1-version.patch"
-fi
+[ "$(git -C "$hoc" rev-parse HEAD)" = "$hoc_rev" ] || { echo 'HOC release revision mismatch' >&2; exit 1; }
 
 if git -C "$ams" diff --quiet && git -C "$ams" diff --cached --quiet; then
     git -C "$ams" apply --check "$horizon_wine/mesosphere/low-window.patch"
@@ -50,31 +46,38 @@ fi
 if [ ! -d "$hoc_ams/.git" ]; then
     git clone --local "$ams" "$hoc_ams"
     [ "$(git -C "$hoc_ams" rev-parse HEAD)" = "$ams_rev" ] || exit 1
+    cp -R "$hoc/Source/Atmosphere/stratosphere/loader/." "$hoc_ams/stratosphere/loader/"
     git -C "$hoc_ams" apply --check "$horizon_wine/mesosphere/low-window.patch"
     git -C "$hoc_ams" apply "$horizon_wine/mesosphere/low-window.patch"
-    cp -R "$hoc/Source/Atmosphere/stratosphere/loader/." "$hoc_ams/stratosphere/loader/"
-    git -C "$hoc_ams" apply --check "$horizon_wine/mesosphere/hoc-low-window.patch"
-    git -C "$hoc_ams" apply "$horizon_wine/mesosphere/hoc-low-window.patch"
 fi
+[ "$(git -C "$hoc_ams" rev-parse HEAD)" = "$ams_rev" ] || { echo 'HOC Atmosphere revision mismatch' >&2; exit 1; }
+git -C "$hoc_ams" apply --reverse --check "$horizon_wine/mesosphere/low-window.patch"
 
 export DEVKITPRO="${DEVKITPRO:-/opt/devkitpro}"
 export DEVKITA64="${DEVKITA64:-$DEVKITPRO/devkitA64}"
 export TMPDIR="$work"
 export TMP="$work"
 export TEMP="$work"
+make -s -C "$libnx/nx" lib/libnx.a -j"${WINE_NX_JOBS:-6}"
+export LIBNX="$work/sdk$DEVKITPRO/libnx"
+mkdir -p "$LIBNX"
+cp -pR "$libnx/nx/include" "$libnx/nx/lib" "$LIBNX/"
+cp -pR "$libnx/nx/external/bsd/include/." "$LIBNX/include/"
+cp -p "$libnx/nx/switch_rules" "$libnx/nx/switch.ld" "$libnx/nx/switch.specs" \
+    "$libnx/nx/default_icon.jpg" "$LIBNX/"
 make -s -C "$ams/mesosphere" -j"${WINE_NX_JOBS:-6}"
 make -s -C "$ams/stratosphere/loader" -j"${WINE_NX_JOBS:-6}"
-make -s -C "$hoc_ams/stratosphere/loader" -j"${WINE_NX_JOBS:-6}"
+make -s -C "$hoc_ams/stratosphere/loader" -j"${WINE_NX_JOBS:-6}" ATMOSPHERE_LIBRARIES_DIR="$ams/libraries"
 
 hactool -t kip1 "--uncompressed=$work/loader-hoc.kip" \
     "$hoc_ams/stratosphere/loader/$build/loader.kip" >/dev/null
 if [ ! -f "$release" ]; then
     curl -fL --retry 3 -o "$release" \
-        'https://github.com/Atmosphere-NX/Atmosphere/releases/download/1.11.2/atmosphere-1.11.2-master-5388824be%2Bhbl-2.4.5%2Bhbmenu-3.6.1.zip'
+        'https://github.com/Atmosphere-NX/Atmosphere/releases/download/1.12.2/atmosphere-1.12.2-master-4e3f37038%2Bhbl-2.4.5%2Bhbmenu-3.6.1.zip'
 fi
 if [ ! -f "$hoc_dist" ]; then
     curl -fL --retry 3 -o "$hoc_dist" \
-        'https://github.com/Horizon-OC/Horizon-OC/releases/download/2.5.1/dist.zip'
+        'https://github.com/Horizon-OC/Horizon-OC/releases/download/2.6.1/dist.zip'
 fi
 # devkitPro's own name for it: .exe under MSYS2, none on Linux and macOS.
 nm="$DEVKITA64/bin/aarch64-none-elf-nm"

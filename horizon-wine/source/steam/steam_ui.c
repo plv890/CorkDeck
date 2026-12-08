@@ -355,14 +355,15 @@ void steam_ui_settings(struct ui *ui, const char *root) {
       break;
     }
     case 4: {
-      static const unsigned int counts[] = {1, 2, 4, 8, 12, 16};
+      static const unsigned int counts[] = {1, 2, 4, 8, 12, 16, 24, 32};
       const char *choices[] = {"1 - Serial",      "2",  "4", "8",
-                               "12",               "16 - Recommended"};
+                               "12",               "16 - Recommended",
+                               "24",               "32"};
       int n, selected = 5;
-      for (n = 0; n < 6; ++n)
+      for (n = 0; n < 8; ++n)
         if (counts[n] == concurrency)
           selected = n;
-      n = ui_menu(ui, "Parallel CDN requests", choices, 6, selected);
+      n = ui_menu(ui, "Parallel CDN requests", choices, 8, selected);
       if (n >= 0 && !steam_provider_set_concurrency(provider, counts[n]))
         ui_message(ui, "Steam settings",
                    "Finish the download before changing concurrency; check SD "

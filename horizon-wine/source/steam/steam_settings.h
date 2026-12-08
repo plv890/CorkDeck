@@ -16,7 +16,7 @@ int steam_settings_load(const char *root, char language[32]);
 int steam_settings_save(const char *root, const char *language);
 /* Simultaneous CDN connections: 1, 2, 4, 8, 12 or 16; 16 unless chosen. */
 #define STEAM_CONNECTIONS_DEFAULT 16u
-static inline int steam_connections_valid(unsigned int n){return n==1||n==2||n==4||n==8||n==12||n==16;}
+static inline int steam_connections_valid(unsigned int n){return n==1||n==2||n==4||n==8||n==12||n==16||n==24||n==32;}
 unsigned int steam_settings_concurrency(const char *root);
 int steam_settings_save_concurrency(const char *root,unsigned int concurrency);
 #endif

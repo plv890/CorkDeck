@@ -15,6 +15,10 @@ Under the interface are [Wine](https://www.winehq.org), the [FEX](https://github
 
 CorkDeck is experimental. Some games run, many do not yet, and performance depends heavily on the game. Please read [what has actually been checked](docs/COMPATIBILITY.md) before you expect a particular title to work.
 
+## CorkDeck 0.5
+
+CorkDeck 0.5 adds a Valve Steam client launch option for more owned x86 and x64 Windows games, updates the optional Atmosphère boot components to 1.12.2, and adds a language setting for individual programs. Compatibility varies by game and available memory. See the [0.5 release notes](docs/RELEASE-0.5.md) for the changes and [known limits](docs/COMPATIBILITY.md) for title-specific results.
+
 ## Screenshots
 
 Unedited captures from a Nintendo Switch running CorkDeck 0.2. The interface comes in English and Russian.
@@ -30,7 +34,7 @@ Fallout 3 (Steam version) at its main menu on a Nintendo Switch, started from Co
 
 ## Download and install
 
-1. Download **`CorkDeck-0.3e.zip`** from [Releases](https://github.com/plv890/CorkDeck/releases/latest). The "Source code" archives on that page are for developers; the installable package is the ZIP named CorkDeck.
+1. Download **`CorkDeck-0.5.zip`** from [Releases](https://github.com/plv890/CorkDeck/releases/latest). The "Source code" archives on that page are for developers; the installable package is the ZIP named CorkDeck.
 2. Extract it and copy the `switch` folder to the root of the SD card.
 3. Open the Homebrew Menu over a game (hold **R** while starting one), start `wine-nx-runtime` and follow First set-up. It adds a CorkDeck entry to the HOME menu and downloads the Windows components.
 
@@ -96,7 +100,7 @@ CorkDeck keeps Autorun's runtime, the part that actually executes Windows code, 
 
 **Removed:** the application no longer updates itself over the network. A new version is installed by replacing one file.
 
-CorkDeck is not a drop-in replacement: both projects use the `switch/wine` folder, so install one or the other. See [FORK.md](FORK.md) for the fork point and [docs/RELEASE-0.3.md](docs/RELEASE-0.3.md) for this version's changes (the quick updates: [0.3b](docs/RELEASE-0.3b.md), [0.3c](docs/RELEASE-0.3c.md), [0.3e](docs/RELEASE-0.3e.md); 0.2: [RELEASE-0.2](docs/RELEASE-0.2.md)).
+CorkDeck is not a drop-in replacement: both projects use the `switch/wine` folder, so install one or the other. See [FORK.md](FORK.md) for the fork point and [docs/RELEASE-0.3.md](docs/RELEASE-0.3.md) for the 0.3 changes (the quick updates: [0.3b](docs/RELEASE-0.3b.md), [0.3c](docs/RELEASE-0.3c.md), [0.3e](docs/RELEASE-0.3e.md); 0.2: [RELEASE-0.2](docs/RELEASE-0.2.md)).
 
 If something is broken in CorkDeck, please report it [here](https://github.com/plv890/CorkDeck/issues) and not to the Autorun project. They did not write the parts CorkDeck changed.
 

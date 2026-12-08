@@ -15,3 +15,7 @@ ${CC:-cc} -std=c11 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -g \
   -fsanitize=address,undefined -fno-pie -no-pie -pthread \
   "$root/tests/performance_rotation_host.c" -o "$build/rotation"
 "$build/rotation"
+${CC:-cc} -std=c11 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -g \
+  -fsanitize=address,undefined -fno-pie -no-pie -pthread \
+  "$root/source/performance.c" "$root/tests/performance_fps_host.c" -o "$build/fps"
+"$build/fps"

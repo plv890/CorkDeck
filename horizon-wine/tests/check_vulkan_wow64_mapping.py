@@ -20,6 +20,7 @@ def function(marker):
 
 fixture = r'''
 #include <assert.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <windef.h>
@@ -69,11 +70,19 @@ static void horizon_get_address_space_limits(void **start, void **limit)
 { *start = (void *)0x200000; *limit = (void *)host_limit; }
 static void nx_vk_trace(const char *format, ...) { (void)format; }
 static BOOL nx_memory_log_failure(void) { return TRUE; }
+static BOOL eager, last_allocation_eager;
+static BOOL horizon_set_eager_anonymous_mappings(BOOL enabled)
+{
+    BOOL previous = eager;
+    eager = enabled;
+    return previous;
+}
 static NTSTATUS NtAllocateVirtualMemory(HANDLE process, void **p, ULONG_PTR bits,
                                         SIZE_T *size, ULONG type, ULONG protect)
 {
     assert(process == GetCurrentProcess() && !*p && bits == zero_bits);
     assert(*size && type == MEM_COMMIT && protect == PAGE_READWRITE);
+    last_allocation_eager = eager;
     allocations++;
     if (!allocation_result) *p = allocation_pointer;
     return allocation_result;
@@ -90,7 +99,7 @@ static VkResult host_properties(VkDevice d, VkExternalMemoryHandleTypeFlagBits t
                                 const void *p, VkMemoryHostPointerPropertiesEXT *props)
 {
     assert(d == (VkDevice)3 && type == VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT);
-    assert(p == allocation_pointer);
+    assert(p == allocation_pointer && last_allocation_eager && !eager);
     props->memoryTypeBits = host_type_bits;
     return properties_result;
 }
@@ -262,7 +271,7 @@ int main(int argc, char **argv)
     assert(frees == 2 && !imported.pHostPointer && !alloc.pNext);
     allocation_result = 1;
     assert(allocate_external_host_memory(&device, &alloc, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, &imported) == VK_ERROR_OUT_OF_HOST_MEMORY);
-    assert(frees == 2 && !imported.pHostPointer);
+    assert(frees == 2 && !imported.pHostPointer && last_allocation_eager && !eager);
     allocation_result = 0;
 
     physical.map_placed_align = 4096;

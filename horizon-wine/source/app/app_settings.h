@@ -52,6 +52,7 @@ enum app_setting
     APP_SET_CORE_BALANCING,
     APP_SET_WORKER_POLICY,
     APP_SET_SHADER_RAM_MB,
+    APP_SET_STEAM_ENGINE,
     /* Input */
     APP_SET_OWN_CONTROLS,
     APP_SET_PAD_AS_KEYBOARD,
@@ -71,7 +72,9 @@ enum app_setting
     APP_SET_GL_PINNED_CACHED,
     APP_SET_GL_CLEAN_BEFORE_SUBMIT,
     APP_SET_DISPLAY_DEVICES,
+    APP_SET_LAZY_FILE_VIEWS,
     /* The shell */
+    APP_SET_GAME_LANGUAGE,
     APP_SET_REOPEN_SHELL,
     APP_SET_DXVK_FOR_NEW,
     APP_SET_LANGUAGE,
@@ -90,7 +93,7 @@ enum app_setting_type
 {
     APP_TYPE_SWITCH,   /* two choices: 0 off, 1 on */
     APP_TYPE_CHOICE,   /* one of the table's choices */
-    APP_TYPE_TEXT      /* a short word: a version */
+    APP_TYPE_TEXT      /* a short word: a version, or a program's language */
 };
 
 enum app_setting_layer

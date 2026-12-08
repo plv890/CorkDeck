@@ -11,6 +11,7 @@
 
 #include "../config_json.h"
 #include "../launcher_settings.h"
+#include "../game_language.h"
 
 #define EN_RU(en, ru) { en, ru }
 #define OFF_ON { { "0", "off", EN_RU( "Off", "Выкл" ) }, { "1", "on", EN_RU( "On", "Вкл" ) } }
@@ -263,6 +264,21 @@ static const struct app_setting_def defs[APP_SET_COUNT] =
                "Занимает выбранный объём из памяти программы; сам очищается при нехватке памяти. "
                "Оправдан только там, где задержку даёт карта." ) },
 
+    [APP_SET_STEAM_ENGINE] = { APP_SET_STEAM_ENGINE, APP_GROUP_TRANSLATION, APP_TYPE_CHOICE, "steam-engine", "steam_engine", NULL, 0, NULL, 0, 3,
+        { { NULL, "auto", EN_RU( "Automatic", "Автоматически" ) }, { "on", NULL, EN_RU( "On", "Вкл" ) },
+          { "off", NULL, EN_RU( "Off", "Выкл" ) } },
+        EN_RU( "Valve's Steam engine", "Движок Steam от Valve" ),
+        EN_RU( "Starts Valve's own Steam client engine inside the program and signs it in with your saved "
+               "login, for a game whose Steam protection asks for the running client. Automatic does so when "
+               "the program file carries that protection.",
+               "Запускает внутри программы собственный движок клиента Steam от Valve и входит в него с вашим "
+               "сохранённым входом — для игры, защита Steam которой спрашивает запущенный клиент. "
+               "«Автоматически» включает его, когда файл программы несёт такую защиту." ),
+        EN_RU( "The start takes longer (the sign-in needs the network) and the engine keeps memory and about "
+               "twenty threads while the program runs.",
+               "Запуск дольше (для входа нужна сеть), а движок занимает память и около двадцати потоков, "
+               "пока программа работает." ) },
+
     [APP_SET_OWN_CONTROLS] = { APP_SET_OWN_CONTROLS, APP_GROUP_INPUT, APP_TYPE_SWITCH, "own-controls", NULL, NULL, 0, NULL, 0, 2,
         { { "0", "off", EN_RU( "Shared", "Общие" ) }, { "1", "on", EN_RU( "Its own", "Свои" ) } },
         EN_RU( "Key mapping", "Назначение клавиш" ),
@@ -400,6 +416,29 @@ static const struct app_setting_def defs[APP_SET_COUNT] =
         EN_RU( "Some programs do not start without it; off is for comparison.",
                "Некоторые программы без этого не запускаются; выключение — для сравнения." ) },
 
+    /* Upstream 4c9841d0 and ff661d9a: dlls/ntdll/unix/horizon.c reads such views on demand. */
+    [APP_SET_LAZY_FILE_VIEWS] = { APP_SET_LAZY_FILE_VIEWS, APP_GROUP_EXPERIMENTAL, APP_TYPE_SWITCH, "lazy-file-views", NULL, NULL, 0, NULL, 0, 2, OFF_ON,
+        EN_RU( "Fast file loading", "Быстрая загрузка файлов" ),
+        EN_RU( "A large read-only view of a file is read from the card in parts, when the program first "
+               "touches them, instead of whole when it is made.",
+               "Большое отображение файла только для чтения читается с карты частями, при первом обращении "
+               "программы к ним, а не целиком при создании." ),
+        EN_RU( "Helps programs that map big archives and read little of them. A part read late can make a "
+               "short pause.",
+               "Помогает программам, которые отображают большие архивы и читают из них немного. Часть, "
+               "прочитанная позже, может дать короткую паузу." ) },
+
+    [APP_SET_GAME_LANGUAGE] = { APP_SET_GAME_LANGUAGE, APP_GROUP_SHELL, APP_TYPE_TEXT, "game-language", NULL, NULL, 0, NULL, 0, 0, {{0}},
+        EN_RU( "Program language", "Язык программы" ),
+        EN_RU( "The language the program runs in, as if Windows were set to it: the locale, the language "
+               "of the interface, and the language Steam reports to a game. Left unset, it is the console's.",
+               "Язык, на котором работает программа, как будто он выбран в Windows: локаль, язык "
+               "интерфейса и язык, который Steam сообщает игре. Если не задан — язык консоли." ),
+        EN_RU( "A Steam game shows a language only when its files were downloaded; other scripts may also "
+               "need fonts the game does not bring.",
+               "Игра из Steam покажет язык, только если его файлы скачаны; для других алфавитов могут "
+               "понадобиться шрифты, которых нет в самой игре." ) },
+
     [APP_SET_REOPEN_SHELL] = { APP_SET_REOPEN_SHELL, APP_GROUP_SHELL, APP_TYPE_SWITCH, NULL, NULL, "reopen-the-launcher-on-exit", 0, NULL, 1, 2, OFF_ON,
         EN_RU( "Come back here when a program ends", "Возвращаться сюда после завершения программы" ),
         EN_RU( "Starts the application again when a program closes, instead of going to the HOME menu.",
@@ -518,6 +557,13 @@ static int experiment_choice( const struct app_setting_def *def, app_settings_ex
     return choice_of( def, line );
 }
 
+/* The words a text setting accepts: a release name, or a program language Steam names. */
+static int text_valid( enum app_setting id, const char *word )
+{
+    if (id == APP_SET_GAME_LANGUAGE) return game_language_find( word ) != NULL;
+    return launcher_dxvk_version_valid( word );
+}
+
 static void apply_limit( struct app_setting_value *value, int choice, enum app_setting_reason reason )
 {
     if (value->effective == choice) return;
@@ -555,7 +601,7 @@ void app_settings_resolve( struct app_settings *out, const struct wine_nx_config
         {
             if (def->type == APP_TYPE_TEXT)
             {
-                if (launcher_dxvk_version_valid( word ))
+                if (text_valid( id, word ))
                 {
                     snprintf( v->chosen_text, sizeof(v->chosen_text), "%.*s", (int)sizeof(v->chosen_text) - 1, word );
                     v->layer[APP_LAYER_PROFILE] = 0;
@@ -652,7 +698,7 @@ int app_settings_set_profile( struct launcher_kv *profile, enum app_setting id, 
     {
         if (choice >= 0 && text && text[0])
         {
-            if (!launcher_dxvk_version_valid( text )) return 0;
+            if (!text_valid( id, text )) return 0;
             word = text;
         }
     }

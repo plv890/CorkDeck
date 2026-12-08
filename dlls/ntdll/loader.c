@@ -6139,6 +6139,29 @@ static void release_address_space(void)
 #endif
 }
 
+/* Valve client engine (off unless CORKDECK_ENGINE_PRELOAD is set): when CORKDECK_ENGINE_PRELOAD names a library,
+ * the first thread loads it and calls its corkdeck_engine_start after every DLL is
+ * attached and the loader lock is released, before the program's entry point
+ * runs. This is where CorkDeck starts Valve's client
+ * engine. */
+static void corkdeck_engine_preload(void)
+{
+    static int done;
+    UNICODE_STRING path;
+    ANSI_STRING name = RTL_CONSTANT_STRING( "corkdeck_engine_start" );
+    HMODULE module;
+    unsigned int (WINAPI *start)(void *);
+    if (done) return;
+    done = 1;
+    if (get_env_var( L"CORKDECK_ENGINE_PRELOAD", 0, &path )) return;
+    if (!LdrLoadDll( NULL, 0, &path, &module ) &&
+        !LdrGetProcedureAddress( module, &name, 0, (void **)&start ))
+        start( NULL );
+    else
+        MESSAGE( "steam engine: cannot load %s\n", debugstr_w(path.Buffer) );
+    RtlFreeUnicodeString( &path );
+}
+
 /******************************************************************
  *		loader_init
  *
@@ -6295,6 +6318,7 @@ void loader_init( CONTEXT *context, void **entry )
     }
 
     RtlLeaveCriticalSection( &loader_section );
+    if (attach_done == 1) { attach_done = 2; corkdeck_engine_preload(); }
 }
 
 

@@ -522,4 +522,22 @@ static inline int launcher_settings_write( struct launcher_kv *kv, const struct 
            launcher_kv_set( kv, "own-controls", states[settings->own_controls + 1] );
 }
 
+/* Steam engine: whether a program gets Valve's client engine. The program's
+ * "steam-engine" setting (once "steam_engine") is "on", "off" or "auto" (the default), where auto
+ * means: when the program file carries a Steam wrapper (decided by the caller
+ * from the file, never from a title). Returns 1 on, 0 off, -1 auto. */
+static inline int launcher_steam_engine_choice( const char *runtime_dir, const char *exe_path )
+{
+    static struct launcher_kv kv;
+    char path[1024], value[16];
+
+    if (!launcher_program_settings_path( runtime_dir, exe_path, path, sizeof(path) ) ||
+        !launcher_kv_load( &kv, path ) ||
+        (!launcher_kv_get( &kv, "steam-engine", value, sizeof(value) ) &&
+         !launcher_kv_get( &kv, "steam_engine", value, sizeof(value) ))) return -1;
+    if (!strcmp( value, "on" )) return 1;
+    if (!strcmp( value, "off" )) return 0;
+    return -1;
+}
+
 #endif

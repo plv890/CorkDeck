@@ -15,7 +15,7 @@
 #include <sys/statvfs.h>
 #include <time.h>
 #include <unistd.h>
-static const struct steam_prereq_catalog catalog[3] = {
+static const struct steam_prereq_catalog catalog[4] = {
     {"Visual C++ v14 (2015-2022), x86", "VC14-x86.exe",
      "https://download.visualstudio.microsoft.com/download/pr/"
      "bd1c8d9d-ba95-4eee-bc6e-df1fcc876373/"
@@ -37,9 +37,17 @@ static const struct steam_prereq_catalog catalog[3] = {
      "https://client-update.steamstatic.com/"
      "bins_win32.zip.23e34a6d4b10596a44561a5100dac5585d2517da",
      "8b712b2a3412a9066b7725f4e1c5cef9a7ca5b187b6585a5b92d25d09df0ba62",
-     59544006, 0x14c}};
+     59544006, 0x14c},
+    /* The libraries of Valve's current Windows client: its client engine,
+     * which a program whose protection asks for the running Steam client is
+     * given in place of CorkDeck's stand-in. Fetched from Valve, not shipped. */
+    {"Steam client engine (Valve)", "steam-client-win64.zip",
+     "https://client-update.steamstatic.com/"
+     "bins_win64.zip.119a215939f1426cff28bdf03a5c55fcd865720c",
+     "5c9337cc6712adc696db81d483cc63663559bcf8604539f6b745883f505526d6",
+     64658652, 0x14c}};
 const struct steam_prereq_catalog *steam_prereq_catalog(unsigned int arch) {
-  return arch < 3 ? catalog + arch : NULL;
+  return arch < 4 ? catalog + arch : NULL;
 }
 static int regular(const char *p) {
   struct stat s;

@@ -20,6 +20,7 @@ def function(marker):
 
 
 fixture = r'''
+#include <unistd.h>
 #include <assert.h>
 #include <errno.h>
 #include <stdint.h>
@@ -43,14 +44,18 @@ typedef struct { u64 addr, size; u32 type, perm, attr; } MemoryInfo;
 #define MAP_PRIVATE 2
 #define MAP_ANON 0x20
 #define HORIZON_POOL_ARENA (2 * 1024 * 1024ul)
+#define HORIZON_COMMIT_CHUNK ((size_t)0x10000)
 #define MemType_Unmapped 0
 #define R_SUCCEEDED(result) ((result) == 0)
 typedef struct { uintptr_t start, end; int used; } VirtmemReservation;
-struct horizon_mapping { void *addr; size_t size; int prot; void *backing; VirtmemReservation *reservation; };
+struct horizon_file_source { int fd; unsigned int refs; };
+struct horizon_mapping { void *addr; size_t size; int prot; void *backing; VirtmemReservation *reservation;
+                         struct horizon_file_source *file; off_t file_offset; };
 static VirtmemReservation reservations[32];
 static struct horizon_mapping *maps[8];
 static int map_count, mapping_pool, allocations, fail_allocation, fail_reservation;
 static int observe, require_target, kernel_target, violation, fail_replace;
+static size_t backing_limit = SIZE_MAX, backing_attempts;
 static pthread_mutex_t mapping_mutex = PTHREAD_MUTEX_INITIALIZER;
 static int svcQueryMemory(MemoryInfo *info, u32 *page_info, u64 address)
 { (void)info; (void)page_info; (void)address; return -1; }
@@ -96,7 +101,7 @@ static struct horizon_mapping *alloc_mapping(void *p, size_t size, void *backing
     if (fail_allocation && !--fail_allocation) return NULL;
     struct horizon_mapping *m = malloc(sizeof(*m));
     assert(m); allocations++;
-    *m = (struct horizon_mapping){p,size,prot,backing,r};
+    *m = (struct horizon_mapping){p,size,prot,backing,r,NULL,0};
     return m;
 }
 static void horizon_object_free(void *pool, struct horizon_mapping *m)
@@ -108,6 +113,9 @@ static void list_remove_mapping(struct horizon_mapping *m)
     abort();
 }
 '''
+for name in ['static struct horizon_file_source *file_source_ref(', 'static void file_source_release(',
+             'static void inherit_file_source(', 'static void free_mapping(']:
+    fixture += function(name)
 fixture += 'static int map_backing_at(void *, size_t, int, int, off_t, int, int);\n'
 fixture += function('static int replace_reservation_mapping(')
 fixture += function('static int change_reservation_mapping(')
@@ -137,6 +145,8 @@ static int map_backing_at(void *p, size_t size, int prot, int fd, off_t offset, 
 {
     (void)prot; (void)fd; (void)offset; (void)flags; (void)error;
     native_observer();
+    backing_attempts++;
+    if (size > backing_limit) { errno = ENOMEM; return -1; }
     int ret = add_reservation_mapping_locked(p, size);
     if (!ret) kernel_target = 1;
     return ret;
@@ -145,7 +155,15 @@ static int map_anonymous_backings(void *p, size_t size, int prot, int flags, int
 { return map_backing_at(p, size, prot, -1, 0, flags, error); }
 #define HORIZON_LAZY_MAPPING_MIN ((size_t)256 * 1024 * 1024)
 #define HORIZON_LAZY_MAPPING_CHUNK HORIZON_POOL_ARENA
+static BOOL eager_anonymous_mappings;
 static void wine_nx_runtime_trace(const char *msg) { puts(msg); }
+/* Views of files read on demand are check_lazy_file_views.py's. */
+#define HORIZON_LAZY_FILE_VIEW_CHUNK ((size_t)512 * 1024)
+static unsigned int horizon_lazy_file_chunks;
+static BOOL horizon_lazy_file_view_wanted(int fd, size_t size, int prot)
+{ (void)fd; (void)size; (void)prot; return FALSE; }
+static int add_lazy_file_mapping(void *p, size_t size, int prot, int fd, off_t offset)
+{ (void)p; (void)size; (void)prot; (void)fd; (void)offset; abort(); }
 '''
 fixture += function('static int add_lazy_mapping_locked(')
 fixture += function('static BOOL horizon_commit_lazy_fault(')
@@ -237,6 +255,31 @@ int main(void)
     assert(horizon_commit_lazy_fault(0x201000, (0x24u << 26) | 0x04));
     assert(kernel_target && map_count == 2);
     cleanup();
+    for (unsigned int which = 0; which < 3; which++)
+    {
+        int prot = PROT_READ | PROT_WRITE;
+        const uintptr_t fault = 0x2b67a0;
+        if (which == 2) prot |= PROT_EXEC;
+        backing_limit = which == 1 ? 0 : HORIZON_COMMIT_CHUNK;
+        backing_attempts = 0;
+        assert(!add_lazy_mapping_locked((void *)0x200000, HORIZON_LAZY_MAPPING_MIN, prot));
+        struct horizon_mapping *old = maps[0];
+        errno = EINTR;
+        if (which == 0)
+        {
+            assert(horizon_commit_lazy_fault(fault, (0x24u << 26) | 0x44));
+            assert(errno == EINTR && kernel_target && map_count == 3);
+            assert((uintptr_t)find_overlap_mapping((void *)fault, 1)->addr == 0x2b0000);
+            assert(find_overlap_mapping((void *)fault, 1)->size == HORIZON_COMMIT_CHUNK);
+        }
+        else
+        {
+            assert(!horizon_commit_lazy_fault(fault, (0x24u << 26) | 0x44));
+            assert(errno == ENOMEM && !kernel_target && map_count == 1 && maps[0] == old);
+        }
+        assert(backing_attempts == (which == 2 ? 1u : 2u));
+        cleanup();
+    }
     puts("Horizon reservation transitions: no exposed neighbours/target, transactional failures and remap errors passed");
 }
 '''

@@ -480,8 +480,20 @@ NTSTATUS unixcall_wine_server_call( void *args )
 /***********************************************************************
  *           server_enter_uninterrupted_section
  */
+#ifdef __SWITCH__
+static __thread unsigned int uninterrupted_section_depth;
+
+BOOL wine_nx_in_uninterrupted_section(void)
+{
+    return uninterrupted_section_depth != 0;
+}
+#endif
+
 void server_enter_uninterrupted_section( pthread_mutex_t *mutex, sigset_t *sigset )
 {
+#ifdef __SWITCH__
+    uninterrupted_section_depth++;
+#endif
     wine_pthread_sigmask( SIG_BLOCK, &server_block_set, sigset );
     mutex_lock( mutex );
 }
@@ -494,6 +506,9 @@ void server_leave_uninterrupted_section( pthread_mutex_t *mutex, sigset_t *sigse
 {
     mutex_unlock( mutex );
     wine_pthread_sigmask( SIG_SETMASK, sigset, NULL );
+#ifdef __SWITCH__
+    uninterrupted_section_depth--;
+#endif
 }
 
 

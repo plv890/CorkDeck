@@ -2,11 +2,14 @@
 #define AUTORUN_STEAM_CDN_H
 #include <stddef.h>
 #include <stdint.h>
-#define STEAM_CDN_MAX_REQUESTS 16
+#define STEAM_CDN_MAX_REQUESTS 32
 struct steam_cdn;
 struct steam_cdn_result {
   unsigned int slot, transport, http;
   size_t bytes;
+  /* This request's own timing: until the first byte, and in all. */
+  unsigned int first_ms, total_ms;
+  unsigned int connects; /* new connections this request made */
 };
 struct steam_cdn_metrics {
   uint64_t bytes, request_ms, first_byte_ms, body_ms;

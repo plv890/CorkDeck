@@ -10,6 +10,34 @@ wine_nx_fex_continue_context:
 .global __wrap___libnx_exception_entry
 .type __wrap___libnx_exception_entry, %function
 __wrap___libnx_exception_entry:
+    /* Horizon keeps only q8-q15 of a thread that is preempted while it runs
+     * its exception handler; the others come back stale. FEX keeps the
+     * guest's XMM state in exactly these registers. So the vector registers
+     * are put aside on the exception stack before anything else runs, and
+     * every way out loads them back from there (as Far Cry 3's port does,
+     * g_rex_exc_neon_fix). One buffer is enough: Horizon lets one thread of a
+     * process into its exception handler at a time, until svcReturnFromException.
+     * x2-x8 are free here (the kernel put them in the context), the stack is
+     * not touched. */
+    adrp x2, wine_nx_exception_neon
+    add x2, x2, :lo12:wine_nx_exception_neon
+    stp q0, q1, [x2, #0]
+    stp q2, q3, [x2, #32]
+    stp q4, q5, [x2, #64]
+    stp q6, q7, [x2, #96]
+    stp q8, q9, [x2, #128]
+    stp q10, q11, [x2, #160]
+    stp q12, q13, [x2, #192]
+    stp q14, q15, [x2, #224]
+    stp q16, q17, [x2, #256]
+    stp q18, q19, [x2, #288]
+    stp q20, q21, [x2, #320]
+    stp q22, q23, [x2, #352]
+    stp q24, q25, [x2, #384]
+    stp q26, q27, [x2, #416]
+    stp q28, q29, [x2, #448]
+    stp q30, q31, [x2, #480]
+    mov x7, x2
     cbz x1, .Loriginal
     ldr x2, [x1, #0x58]
     adrp x3, wine_nx_fex_continue_context
@@ -29,6 +57,22 @@ __wrap___libnx_exception_entry:
     subs w4, w4, #1
     b.ne .Lfind
 .Loriginal:
+    ldp q0, q1, [x7, #0]
+    ldp q2, q3, [x7, #32]
+    ldp q4, q5, [x7, #64]
+    ldp q6, q7, [x7, #96]
+    ldp q8, q9, [x7, #128]
+    ldp q10, q11, [x7, #160]
+    ldp q12, q13, [x7, #192]
+    ldp q14, q15, [x7, #224]
+    ldp q16, q17, [x7, #256]
+    ldp q18, q19, [x7, #288]
+    ldp q20, q21, [x7, #320]
+    ldp q22, q23, [x7, #352]
+    ldp q24, q25, [x7, #384]
+    ldp q26, q27, [x7, #416]
+    ldp q28, q29, [x7, #448]
+    ldp q30, q31, [x7, #480]
     b __real___libnx_exception_entry
 
 .Lcapture:
@@ -81,6 +125,22 @@ __wrap___libnx_exception_entry:
     str x5, [x3, #264]
     ldr x5, [x1, #88]
     str x5, [x3, #272]
+    ldp q0, q1, [x7, #0]
+    ldp q2, q3, [x7, #32]
+    ldp q4, q5, [x7, #64]
+    ldp q6, q7, [x7, #96]
+    ldp q8, q9, [x7, #128]
+    ldp q10, q11, [x7, #160]
+    ldp q12, q13, [x7, #192]
+    ldp q14, q15, [x7, #224]
+    ldp q16, q17, [x7, #256]
+    ldp q18, q19, [x7, #288]
+    ldp q20, q21, [x7, #320]
+    ldp q22, q23, [x7, #352]
+    ldp q24, q25, [x7, #384]
+    ldp q26, q27, [x7, #416]
+    ldp q28, q29, [x7, #448]
+    ldp q30, q31, [x7, #480]
     stp q0, q1, [x3, #288]
     stp q2, q3, [x3, #320]
     stp q4, q5, [x3, #352]
@@ -112,6 +172,23 @@ __wrap___libnx_exception_entry:
     adrp x5, __libnx_exception_returnentry
     add x5, x5, :lo12:__libnx_exception_returnentry
     str x5, [x1, #88]
+    /* As close to the return as can be: the values saved at entry. */
+    ldp q0, q1, [x7, #0]
+    ldp q2, q3, [x7, #32]
+    ldp q4, q5, [x7, #64]
+    ldp q6, q7, [x7, #96]
+    ldp q8, q9, [x7, #128]
+    ldp q10, q11, [x7, #160]
+    ldp q12, q13, [x7, #192]
+    ldp q14, q15, [x7, #224]
+    ldp q16, q17, [x7, #256]
+    ldp q18, q19, [x7, #288]
+    ldp q20, q21, [x7, #320]
+    ldp q22, q23, [x7, #352]
+    ldp q24, q25, [x7, #384]
+    ldp q26, q27, [x7, #416]
+    ldp q28, q29, [x7, #448]
+    ldp q30, q31, [x7, #480]
     mov w0, wzr
     svc #0x28
     b .
@@ -171,4 +248,9 @@ __wrap___libnx_exception_entry:
     svc #0x28
     b .
 .size __wrap___libnx_exception_entry, . - __wrap___libnx_exception_entry
+.bss
+.balign 16
+/* q0-q31 as they were when the exception came in; see above. */
+wine_nx_exception_neon:
+    .space 512
 .section .note.GNU-stack,"",%progbits

@@ -327,10 +327,44 @@ static const struct dxvk_release *find_release( struct graphics_catalog *c, cons
     return NULL;
 }
 
+static const struct dxvk_release *fetch_release( struct launcher_graphics *g, int vkd3d, enum dxvk_source source,
+                                                 const char *version, int combined )
+{
+    struct graphics_catalog *c;
+    const struct dxvk_release *release;
+
+    if (!(c = open_catalog( g, vkd3d, source ))) return NULL;
+    release = find_release( c, version, combined && !vkd3d );
+    if (c->thread && (!release || !version[0]))
+    {
+        char title[96];
+        snprintf( title, sizeof(title), "Installing %s", backend_name( vkd3d, source ) );
+        ui_progress_begin( g->ui );
+        while (c->thread && g->ui->running)
+        {
+            ui_progress_update( g->ui, title,
+                                !vkd3d && source == DXVK_SOURCE_GPLASYNC ?
+                                "Checking GitLab releases..." : "Checking GitHub releases...", 0, 0 );
+            poll_catalog( c );
+            ui_wait( g->ui );
+        }
+        ui_progress_end( g->ui );
+        if (!g->ui->running) { SDL_AtomicSet( &c->cancel, 1 ); return NULL; }
+        release = find_release( c, version, combined && !vkd3d );
+    }
+    if (!release)
+    {
+        ui_message( g->ui, backend_name( vkd3d, source ),
+                    dxvk_result_message( c->result == DXVK_OK ? DXVK_NOT_FOUND : c->result ) );
+        return NULL;
+    }
+    if (!install_release( g, vkd3d, source, release )) return NULL;
+    return release;
+}
+
 static int ensure_backend( struct launcher_graphics *g, unsigned short machine, int vkd3d,
                            int combined, enum dxvk_source source, char version[32] )
 {
-    struct graphics_catalog *c;
     struct dxvk_version selected;
     const struct dxvk_release *release;
 
@@ -344,36 +378,27 @@ static int ensure_backend( struct launcher_graphics *g, unsigned short machine, 
         selected.installed = 0;
     if (!selected.installed)
     {
-        if (!(c = open_catalog( g, vkd3d, source ))) return 0;
-        release = find_release( c, version, combined && !vkd3d );
-        if (c->thread && (!release || !version[0]))
-        {
-            char title[96];
-            snprintf( title, sizeof(title), "Installing %s", backend_name( vkd3d, source ) );
-            ui_progress_begin( g->ui );
-            while (c->thread && g->ui->running)
-            {
-                ui_progress_update( g->ui, title,
-                                    !vkd3d && source == DXVK_SOURCE_GPLASYNC ?
-                                    "Checking GitLab releases..." : "Checking GitHub releases...", 0, 0 );
-                poll_catalog( c );
-                ui_wait( g->ui );
-            }
-            ui_progress_end( g->ui );
-            if (!g->ui->running) { SDL_AtomicSet( &c->cancel, 1 ); return 0; }
-            release = find_release( c, version, combined && !vkd3d );
-        }
-        if (!release)
-        {
-            ui_message( g->ui, backend_name( vkd3d, source ),
-                        dxvk_result_message( c->result == DXVK_OK ? DXVK_NOT_FOUND : c->result ) );
-            return 0;
-        }
-        if (!install_release( g, vkd3d, source, release )) return 0;
+        if (!(release = fetch_release( g, vkd3d, source, version, combined ))) return 0;
         resolve_version( g, machine, vkd3d, source, release->version, &selected );
     }
+    /* The bundled 32-bit DXVK is d3d9 alone. A Direct3D 10/11 game would quietly get
+     * Wine's wined3d instead, many times slower, so the release of the same version
+     * comes beside it: the runtime looks for d3d11.dll and dxgi.dll there. */
+    if (!vkd3d && selected.installed && selected.bundled && machine == 0x014c &&
+        source == DXVK_SOURCE_OFFICIAL && !dxvk_payload_has_d3d11( source, g->root, machine, "" ))
+    {
+        char bundled[32] = "";
+        if (dxvk_root_version( source, g->root, machine, bundled, sizeof(bundled) ) && bundled[0] &&
+            !dxvk_payload_has_d3d11( source, g->root, machine, bundled ))
+        {
+            /* Without it the game still starts, on wined3d. */
+            fetch_release( g, 0, source, bundled, 0 );
+        }
+    }
     if (!selected.installed) return 0;
-    strcpy( version, selected.version );
+    /* The bundled payload is asked for by no version, so a release of the same version
+     * beside it does not take the place of its d3d9. */
+    strcpy( version, selected.bundled ? "" : selected.version );
     return 1;
 }
 

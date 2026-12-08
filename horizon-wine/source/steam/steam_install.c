@@ -42,6 +42,10 @@ struct cdn_session {
   uint64_t started, rate_tick, rate_bytes;
   char tokens[8][1024];
   unsigned int token_generation[8];
+  /* What each server delivered to one connection, in bytes per millisecond,
+   * averaged over its recent larger chunks; 0 until measured. Kept for the
+   * whole installation: the next depot comes from the same servers. */
+  double host_rate[8];
 };
 struct transfer {
   struct cdn_session *cdn;
@@ -579,6 +583,7 @@ struct work {
   struct steam_engine_file *file;
   struct steam_chunk chunk;
   unsigned int network, integrity;
+  unsigned int waited; /* failures not counted against the attempts */
   size_t avoid; /* host + 1 that last failed this chunk */
   uint64_t not_before;
 };
@@ -587,8 +592,11 @@ struct request {
   unsigned char *buffer;
   size_t host;
   unsigned int token_generation;
-  int active, authorized;
+  int active, authorized, placed;
 };
+/* Folders known to exist on the card during one depot, by a hash of their
+ * path: each is looked at once, not once per file in it. */
+#define KNOWN_DIRECTORIES 4096
 struct depot_run {
   struct transfer *t;
   struct steam_engine *engine;
@@ -611,12 +619,16 @@ struct depot_run {
   struct request requests[STEAM_CDN_MAX_REQUESTS];
   unsigned int concurrency, active;
   uint64_t in_flight, bad_until[8], *reused;
+  uint64_t last_success; /* when a chunk last arrived whole */
   char parent[1024];
   char **exe;
   size_t *exe_count;
   int *launch;
   struct steam_cdn_metrics before;
   struct steam_download_view base;
+  uint64_t directories[KNOWN_DIRECTORIES];
+  size_t directory_count;
+  unsigned int host_slots[8];
 };
 static void run_metrics(struct depot_run *r) {
   struct steam_cdn_metrics m;
@@ -663,16 +675,76 @@ static int run_retry(struct depot_run *r, const struct work *w) {
   r->retries[r->retry_count++] = *w;
   return 1;
 }
+/* 1 if the folder is known to exist; with add, remembers that it does. */
+static int run_known(struct depot_run *r, const char *path, size_t n,
+                     int add) {
+  uint64_t h = 1469598103934665603ull;
+  size_t i, slot;
+  for (i = 0; i < n; ++i)
+    h = (h ^ (unsigned char)path[i]) * 1099511628211ull;
+  if (!h)
+    h = 1;
+  for (i = 0; i < KNOWN_DIRECTORIES; ++i) {
+    slot = (size_t)((h + i) % KNOWN_DIRECTORIES);
+    if (r->directories[slot] == h)
+      return 1;
+    if (!r->directories[slot]) {
+      /* Kept below three quarters full; past that, folders are checked. */
+      if (add && r->directory_count < KNOWN_DIRECTORIES / 4 * 3) {
+        r->directories[slot] = h;
+        ++r->directory_count;
+      }
+      return 0;
+    }
+  }
+  return 0;
+}
+/* mkdirs, but every folder on the way is looked at only once per depot:
+ * each look is a round trip to the card, made on the thread that also serves
+ * the connections. */
+static int run_mkdirs(struct depot_run *r, const char *name) {
+  char buf[1024];
+  char *p;
+  struct stat st;
+  size_t n = strlen(name);
+  if (n >= sizeof(buf))
+    return 0;
+  if (run_known(r, name, n, 0))
+    return 1;
+  memcpy(buf, name, n + 1);
+  p = strchr(buf, ':');
+  p = p && p[1] == '/' ? p + 2 : buf + 1;
+  for (;; ++p)
+    if (*p == '/' || !*p) {
+      char c = *p;
+      *p = 0;
+      if (!run_known(r, buf, (size_t)(p - buf), 0)) {
+        if (lstat(buf, &st)) {
+          if (errno != ENOENT || mkdir(buf, 0777))
+            return 0;
+        } else if (!S_ISDIR(st.st_mode) || S_ISLNK(st.st_mode))
+          return 0;
+        run_known(r, buf, (size_t)(p - buf), 1);
+      }
+      *p = c;
+      if (!c)
+        break;
+    }
+  return 1;
+}
 /* A directory is checked once, not once per file in it: every check is a
  * round trip to the card. */
 static int run_parent(struct depot_run *r, const char *target) {
   const char *end = strrchr(target, '/');
   size_t n = end ? (size_t)(end - target) : 0;
+  char folder[1024];
   if (!n || n >= sizeof(r->parent))
     return 0;
   if (strlen(r->parent) == n && !memcmp(r->parent, target, n))
     return 1;
-  if (!parents(target))
+  memcpy(folder, target, n);
+  folder[n] = 0;
+  if (!run_mkdirs(r, folder))
     return 0;
   memcpy(r->parent, target, n);
   r->parent[n] = 0;
@@ -695,7 +767,7 @@ static int run_file(struct depot_run *r) {
     return -1;
   }
   if (mapping->flags & 64) {
-    if (!mkdirs(target)) {
+    if (!run_mkdirs(r, target)) {
       v->error = errno == ENOSPC ? INSTALL_DISK : INSTALL_IO;
       return -1;
     }
@@ -781,6 +853,17 @@ static int run_file(struct depot_run *r) {
         free(chunks);
         free(missing);
         v->error = INSTALL_CANCELLED;
+        return -1;
+      }
+      /* Reading a large file back takes long; the connections already
+       * running keep receiving meanwhile, and what they finish is collected
+       * once the check is done. */
+      if (r->active && !steam_cdn_pump(r->t->cdn->pool, 0)) {
+        steam_sha1_end(&whole, digest);
+        fclose(f);
+        free(chunks);
+        free(missing);
+        v->error = INSTALL_CDN;
         return -1;
       }
       if (chunks[i].offset + (uint64_t)chunks[i].original <=
@@ -872,10 +955,39 @@ static int run_next(struct depot_run *r, struct work *out) {
   }
 }
 /* Connections are spread over the nearest few servers; one that just failed
- * is left alone for a while. */
-static size_t run_host(struct depot_run *r, unsigned int slot, size_t avoid) {
+ * is left alone for a while. A connection stays with its server until that
+ * server fails it; it then goes to a server not yet measured while there is
+ * one, otherwise to the fastest measured one. */
+static size_t run_place(struct depot_run *r, unsigned int slot, size_t avoid) {
+  struct request *q = &r->requests[slot];
+  const double *rate = r->t->cdn->host_rate;
   size_t spread = r->host_count < 4 ? r->host_count : 4, i, host;
+  size_t best = (size_t)-1, unmeasured = (size_t)-1;
   uint64_t now = millis();
+  double top = 0;
+  for (i = 0; i < r->host_count; ++i)
+    if (r->bad_until[i] <= now && i + 1 != avoid) {
+      if (rate[i] > top) {
+        top = rate[i];
+        best = i;
+      }
+      if (!rate[i] && r->host_slots[i] < 2 &&
+          (unmeasured == (size_t)-1 ||
+           r->host_slots[i] < r->host_slots[unmeasured]))
+        unmeasured = i;
+    }
+  if (q->placed) {
+    host = q->host;
+    /* Measured on the console: moving connections for speed alone cost more
+     * new TLS connections than it gained, so a connection leaves its server
+     * only when that server fails it. */
+    if (r->bad_until[host] <= now && host + 1 != avoid)
+      return host;
+    if (rate[host] && unmeasured != (size_t)-1)
+      return unmeasured;
+    if (best != (size_t)-1 && best != host)
+      return best;
+  }
   for (i = 0; i < r->host_count; ++i) {
     host = (slot % spread + i) % r->host_count;
     if (r->bad_until[host] <= now && host + 1 != avoid)
@@ -887,6 +999,18 @@ static size_t run_host(struct depot_run *r, unsigned int slot, size_t avoid) {
       return host;
   }
   return slot % spread;
+}
+static size_t run_host(struct depot_run *r, unsigned int slot, size_t avoid) {
+  struct request *q = &r->requests[slot];
+  size_t host = run_place(r, slot, avoid);
+  if (q->placed && q->host != host) {
+    --r->host_slots[q->host];
+    ++r->t->view->host_moves;
+  }
+  if (!q->placed || q->host != host)
+    ++r->host_slots[host];
+  q->placed = 1;
+  return host;
 }
 static int run_start(struct depot_run *r, unsigned int slot) {
   struct request *q = &r->requests[slot];
@@ -921,7 +1045,11 @@ static int run_result(struct depot_run *r,
   struct transfer *t = r->t;
   struct steam_download_view *v = t->view;
   uint64_t now = millis();
-  unsigned int delay;
+  unsigned int delay, attempts;
+  if (!(t->backend->plain_hosts >> q->host & 1))
+    v->tls_connects += result->connects;
+  if (result->transport == 35)
+    ++v->tls_errors;
   v->http_status = result->http;
   v->transport = result->transport;
   q->active = 0;
@@ -932,6 +1060,13 @@ static int run_result(struct depot_run *r,
     q->buffer = NULL;
     if (result->bytes == q->work.chunk.compressed) {
       t->cdn->preferred = q->host;
+      r->last_success = now;
+      /* Small chunks measure the round trip more than the server. */
+      if (result->bytes >= 256u * 1024u && result->total_ms) {
+        double one = (double)result->bytes / (double)result->total_ms,
+               *rate = &t->cdn->host_rate[q->host];
+        *rate = *rate ? *rate * 0.75 + one * 0.25 : one;
+      }
       if (!steam_engine_submit(r->engine, q->work.file, &q->work.chunk, buffer,
                                q->work.integrity |
                                    (unsigned int)(q->host + 1) << 8)) {
@@ -973,24 +1108,62 @@ static int run_result(struct depot_run *r,
   }
   free(q->buffer);
   q->buffer = NULL;
+  /* CURLE_OPERATION_TIMEDOUT: the connection all but stopped. */
+  if (result->transport == 28)
+    ++v->stalls;
+  t->cdn->host_rate[q->host] /= 2;
   r->bad_until[q->host] = now + 15000;
   q->work.avoid = q->host + 1;
-  q->work.network += result->http == 401 || result->http == 403 ? 3 : 1;
+  /* A connection that fails while other chunks keep arriving is a server or
+   * the console's TLS service refusing for a moment (CURLE_SSL_CONNECT_ERROR
+   * came in bursts), not the network gone. Ending the installation for it
+   * made the whole download start over and read back everything already on
+   * the card; such failures only make the chunk wait, up to a bound. */
+  if (result->transport && r->last_success && now - r->last_success < 30000 &&
+      q->work.waited < 40) {
+    ++q->work.waited;
+    ++v->waited;
+  }
+  else
+    q->work.network += result->http == 401 || result->http == 403 ? 3 : 1;
   if (q->work.network >= NETWORK_ATTEMPTS) {
     v->error = result->http == 401 || result->http == 403 ? 1009 : INSTALL_CDN;
     return 0;
   }
+  attempts = q->work.network + q->work.waited;
   /* A short loss of Wi-Fi is waited out rather than failing the installation:
    * half a second, doubling to eight. */
-  delay = 250u << (q->work.network < 6 ? q->work.network : 5);
+  delay = 250u << (attempts < 6 ? attempts : 5);
   q->work.not_before = now + (delay > 8000 ? 8000 : delay);
+  /* A connection that all but stopped: while another server is in good
+   * standing the chunk goes there at once, the card may be waiting for it. */
+  if (result->transport == 28 && attempts <= 2) {
+    size_t h;
+    for (h = 0; h < r->host_count; ++h)
+      if (h != q->host && r->bad_until[h] <= now) {
+        q->work.not_before = now;
+        break;
+      }
+  }
   return run_retry(r, &q->work);
+}
+/* Processor time this thread has used: with every connection and all of TLS on
+ * the network thread, its time against the wall clock says whether one core is
+ * what the download waits for. */
+static uint64_t thread_cpu_ms(void) {
+#ifdef __SWITCH__
+  u64 ticks;
+  if (R_SUCCEEDED(svcGetInfo(&ticks, InfoType_ThreadTickCount, CUR_THREAD_HANDLE, UINT64_MAX)))
+    return armTicksToNs(ticks) / 1000000;
+#endif
+  return 0;
 }
 static int run_depot(struct depot_run *r) {
   struct transfer *t = r->t;
   struct steam_download_view *v = t->view;
   unsigned int i;
   int ok = 0;
+  uint64_t last_pump, cpu_start = thread_cpu_ms(), cpu_base = v->network_cpu_ms;
   if (!t->cdn->pool)
     t->cdn->pool = steam_cdn_create(r->concurrency);
   if (!t->cdn->pool) {
@@ -1004,6 +1177,7 @@ static int run_depot(struct depot_run *r) {
   }
   r->base = *v;
   steam_cdn_metrics(t->cdn->pool, &r->before);
+  last_pump = millis();
   for (;;) {
     struct steam_engine_view e;
     struct steam_engine_failure failure;
@@ -1050,7 +1224,9 @@ static int run_depot(struct depot_run *r) {
         int got;
         if (e.queued_bytes + r->in_flight >= DOWNLOAD_MEMORY)
           break;
+        measured = millis();
         got = run_next(r, &q->work);
+        v->prepare_ms += millis() - measured;
         if (got < 0)
           goto done;
         if (!got)
@@ -1071,10 +1247,16 @@ static int run_depot(struct depot_run *r) {
           goto done;
       }
     measured = millis();
+    /* Time between two pumps with transfers running: whatever this thread
+     * did besides reading the sockets, which meanwhile fill up and stall. */
+    if (r->active && measured - last_pump > 50)
+      v->network_gap_ms += measured - last_pump;
     if (!steam_cdn_pump(t->cdn->pool, r->active ? 10 : 0)) {
       v->error = INSTALL_CDN;
       goto done;
     }
+    last_pump = millis();
+    v->network_cpu_ms = cpu_base + thread_cpu_ms() - cpu_start;
     if (!r->active) {
       SDL_Delay(2);
       v->writer_wait_ms += millis() - measured;
@@ -1515,6 +1697,11 @@ int steam_install_run(struct steam_backend *backend, const char *root,
               appid, (unsigned long long)backend->account) < 0)
     goto io_error;
   if (fprintf(file, "language=%s\n", backend->language[0] ? backend->language : "english") < 0)
+    goto io_error;
+  /* Where the game's install script is, for CorkDeck to do what Steam does
+   * with it once: often named after the application (17410_install.vdf). */
+  if (app.installscript[0] && !strchr(app.installscript, '\n') &&
+      fprintf(file, "installscript=%s\n", app.installscript) < 0)
     goto io_error;
   /* What the files take, for the Storage page: it is not counted again. */
   if (fprintf(file, "size=%llu\n", (unsigned long long)v.total) < 0)

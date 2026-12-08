@@ -37,6 +37,7 @@
 #include <sys/stat.h>
 #ifdef __SWITCH__
 # include "horizon_mman.h"
+# include "../../../horizon-wine/source/native_heap.h"
 # ifdef WINE_NX_SWAP_POC
 #  include "horizon_swap.h"
 # endif
@@ -5820,6 +5821,16 @@ static size_t exec_write_fault_size( char *page, BYTE vprot )
 /***********************************************************************
  *           virtual_handle_fault
  */
+#ifdef __SWITCH__
+/* For the runtime's [PERF-FAULT] line: the faults handled here by what they
+ * were, and the time spent waiting for virtual_mutex and holding it (100 ns).
+ * Every fault takes that one lock; these say whether it is worth avoiding. */
+enum { WINE_NX_FAULT_SMC, WINE_NX_FAULT_WATCH, WINE_NX_FAULT_EXEC, WINE_NX_FAULT_GUARD,
+       WINE_NX_FAULT_OTHER, WINE_NX_FAULT_WAIT, WINE_NX_FAULT_HELD, WINE_NX_FAULT_STATS };
+unsigned long long wine_nx_fault_stats[WINE_NX_FAULT_STATS];
+extern unsigned long long horizon_interrupt_time(void);
+#endif
+
 NTSTATUS virtual_handle_fault( struct thread_data *data, EXCEPTION_RECORD *rec, void *stack )
 {
     NTSTATUS ret = STATUS_ACCESS_VIOLATION;
@@ -5829,9 +5840,14 @@ NTSTATUS virtual_handle_fault( struct thread_data *data, EXCEPTION_RECORD *rec, 
     BYTE vprot;
 #ifdef __SWITCH__
     BOOL smc_write = FALSE;
+    unsigned int kind = WINE_NX_FAULT_OTHER;
+    unsigned long long asked = horizon_interrupt_time(), locked;
 #endif
 
     mutex_lock( &virtual_mutex );  /* no need for signal masking inside signal handler */
+#ifdef __SWITCH__
+    locked = horizon_interrupt_time();
+#endif
     vprot = get_host_page_vprot( page );
 
 #ifdef __APPLE__
@@ -5846,6 +5862,9 @@ NTSTATUS virtual_handle_fault( struct thread_data *data, EXCEPTION_RECORD *rec, 
     if (data && !is_inside_signal_stack( data, stack ) && (vprot & VPROT_GUARD))
     {
         struct thread_stack_info stack_info;
+#ifdef __SWITCH__
+        kind = WINE_NX_FAULT_GUARD;
+#endif
         if (!is_inside_thread_stack( data, page, &stack_info ))
         {
             set_page_vprot_bits( page, host_page_size, 0, VPROT_GUARD );
@@ -5861,12 +5880,16 @@ NTSTATUS virtual_handle_fault( struct thread_data *data, EXCEPTION_RECORD *rec, 
         rec->NumberParameters = 3;
         rec->ExceptionInformation[2] = STATUS_EXECUTABLE_MEMORY_WRITE;
         smc_write = TRUE;
+        kind = WINE_NX_FAULT_SMC;
     }
 #endif
     else if (err == EXCEPTION_WRITE_FAULT)
     {
         if (vprot & VPROT_WRITEWATCH)
         {
+#ifdef __SWITCH__
+            kind = WINE_NX_FAULT_WATCH;
+#endif
             if (enable_write_exceptions && is_vprot_exec_write( vprot ) && data && !data->allow_writes)
             {
                 rec->NumberParameters = 3;
@@ -5894,6 +5917,7 @@ NTSTATUS virtual_handle_fault( struct thread_data *data, EXCEPTION_RECORD *rec, 
 #ifdef __SWITCH__
     else if (err == EXCEPTION_EXECUTE_FAULT && is_vprot_exec_write( vprot ) && !(vprot & VPROT_WRITEWATCH))
     {
+        kind = WINE_NX_FAULT_EXEC;
         set_page_vprot_bits( page, host_page_size, VPROT_WRITEWATCH, 0 );
         if (!mprotect_range( page, host_page_size, 0, 0 ) &&
             (get_unix_prot( get_host_page_vprot( page )) & PROT_EXEC))
@@ -5903,6 +5927,14 @@ NTSTATUS virtual_handle_fault( struct thread_data *data, EXCEPTION_RECORD *rec, 
     }
 #endif
     mutex_unlock( &virtual_mutex );
+#ifdef __SWITCH__
+    {
+        unsigned long long left = horizon_interrupt_time();
+        __atomic_add_fetch( &wine_nx_fault_stats[kind], 1, __ATOMIC_RELAXED );
+        __atomic_add_fetch( &wine_nx_fault_stats[WINE_NX_FAULT_WAIT], locked - asked, __ATOMIC_RELAXED );
+        __atomic_add_fetch( &wine_nx_fault_stats[WINE_NX_FAULT_HELD], left - locked, __ATOMIC_RELAXED );
+    }
+#endif
 #if defined(__SWITCH__) && defined(WINE_NX_FEX)
     if (smc_write) trace_fex_smc( "write", addr, vprot, ret, rec->ExceptionAddress );
 #elif defined(__SWITCH__)
@@ -6328,11 +6360,20 @@ static void virtual_release_address_space(void)
 static void wine_nx_log_views(void)
 {
     struct { void *base; size_t size, committed; unsigned int protect; } top[12] = {{0}};
+    struct wine_nx_native_heap_stats heap;
     size_t image = 0, file = 0, system = 0, anon = 0, anon_committed = 0;
     unsigned int count = 0, i, j;
     struct file_view *view;
     sigset_t sigset;
     char msg[256];
+
+    wine_nx_native_heap_stats( &heap );
+    snprintf( msg, sizeof(msg),
+              "[HEAP] aligned_free_kb=%zu aligned_largest_kb=%zu small_free_kb=%zu small_largest_kb=%zu"
+              " gap_kb=%zu small_scan=%s",
+              heap.free >> 10, heap.largest >> 10, heap.small_free >> 10, heap.small_largest >> 10,
+              heap.gap >> 10, heap.complete ? "ok" : "incomplete" );
+    wine_nx_runtime_trace( msg );
 
     server_enter_uninterrupted_section( &virtual_mutex, &sigset );
     WINE_RB_FOR_EACH_ENTRY( view, &views_tree, struct file_view, entry )

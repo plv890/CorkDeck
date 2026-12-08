@@ -28,9 +28,22 @@ static void steam_legacy_registry_name( UNICODE_STRING *out, const WCHAR *text )
     out->MaximumLength=out->Length+sizeof(WCHAR);
 }
 
+/* The client CorkDeck names is either its own stand-in or, for a program that
+ * gets the real Steam engine, Valve's library that CorkDeck downloaded. */
+static int steam_legacy_registry_basename( const WCHAR *path, unsigned int base, unsigned int n, const char *basename )
+{
+    unsigned int i;
+    for (i=0;basename[i];++i)
+    {
+        WCHAR c=base+i<n?path[base+i]:0;
+        if(c>='A'&&c<='Z')c+='a'-'A';
+        if(c!=(unsigned char)basename[i])return 0;
+    }
+    return base+i==n;
+}
+
 static int steam_legacy_registry_path_valid( const WCHAR *path, unsigned int *chars )
 {
-    static const char basename[]="steamclient-local.dll";
     unsigned int n=0, base=0, i;
     if (!path) return 0;
     while (n<1024 && path[n]) ++n;
@@ -41,24 +54,29 @@ static int steam_legacy_registry_path_valid( const WCHAR *path, unsigned int *ch
         if (path[i]=='\\') base=i+1;
         else if (path[i]<' ' || path[i]=='/' || path[i]==':' || path[i]=='*' || path[i]=='?') return 0;
     }
-    for (i=0;basename[i];++i)
-    {
-        WCHAR c=path[base+i];
-        if(c>='A'&&c<='Z')c+='a'-'A';
-        if(c!=(unsigned char)basename[i])return 0;
-    }
-    if (base+i!=n) return 0;
+    if (!steam_legacy_registry_basename(path,base,n,"steamclient-local.dll") &&
+        !steam_legacy_registry_basename(path,base,n,"steamclient.dll") &&
+        !steam_legacy_registry_basename(path,base,n,"steamclient64.dll")) return 0;
     *chars=n;
     return 1;
 }
 
+/* A 64-bit program's Steam library reads its client from SteamClientDll64. */
+static int steam_legacy_registry_register_as( const WCHAR *verified_path, NTSTATUS *failure, int sixty_four );
 static int steam_legacy_registry_register( const WCHAR *verified_path, NTSTATUS *failure )
+{
+    return steam_legacy_registry_register_as( verified_path, failure, 0 );
+}
+
+static int steam_legacy_registry_register_as( const WCHAR *verified_path, NTSTATUS *failure, int sixty_four )
 {
     /* The prefix has one user; this is the key HKEY_CURRENT_USER resolves to.
      * Every level is opened by its absolute name, as the runtime's other
      * start-up key is, so no PE-side helper is needed before guest entry. */
     static const char full[]="\\Registry\\User\\S-1-5-21-0-0-0-1000\\Software\\Valve\\Steam\\ActiveProcess";
-    static const WCHAR value_name[]={'S','t','e','a','m','C','l','i','e','n','t','D','l','l',0};
+    static const WCHAR value_name32[]={'S','t','e','a','m','C','l','i','e','n','t','D','l','l',0};
+    static const WCHAR value_name64[]={'S','t','e','a','m','C','l','i','e','n','t','D','l','l','6','4',0};
+    const WCHAR *value_name=sixty_four?value_name64:value_name32;
     static const unsigned int first=sizeof("\\Registry\\User\\S-1-5-21-0-0-0-1000")-1;
     WCHAR path[sizeof(full)];
     UNICODE_STRING name;
@@ -91,14 +109,27 @@ static int steam_legacy_registry_register( const WCHAR *verified_path, NTSTATUS 
     {
         /* Exact selected path only. File integrity is revalidated by the caller;
          * equal registry text alone never establishes provider ownership. */
-        if(value.type!=REG_SZ || value.bytes!=(chars+1)*sizeof(WCHAR) ||
-           bytes<12+value.bytes || value.data[chars]!=0)
-        { result=STEAM_LEGACY_REGISTRY_CONFLICT;goto done; }
-        for(i=0;i<=chars;++i) if(value.data[i]!=verified_path[i])
-        { result=STEAM_LEGACY_REGISTRY_CONFLICT;goto done; }
-        result=STEAM_LEGACY_REGISTRY_READY;goto done;
+        unsigned int same=value.type==REG_SZ && value.bytes==(chars+1)*sizeof(WCHAR) &&
+                          bytes>=12+value.bytes && value.data[chars]==0, own;
+        for(i=0;same&&i<=chars;++i) if(value.data[i]!=verified_path[i]) same=0;
+        if(same){ result=STEAM_LEGACY_REGISTRY_READY;goto done; }
+        /* A value CorkDeck wrote itself, naming its other client, is replaced:
+         * the same program may switch between the stand-in and Valve's engine. */
+        own=value.type==REG_SZ && bytes>=12+value.bytes && value.bytes>=sizeof(WCHAR) &&
+            value.bytes<sizeof(value.data) && !value.data[value.bytes/sizeof(WCHAR)-1];
+        if(own)
+        {
+            unsigned int old_chars=value.bytes/sizeof(WCHAR)-1;
+            own=steam_legacy_registry_path_valid(value.data,&old_chars);
+            for(i=0;own&&i<chars&&verified_path[i];++i)
+                if(i>=old_chars||value.data[i]!=verified_path[i]) break;
+            /* Both must lie in the same steamworks-local folder of this card. */
+            own=own&&i>=sizeof("Z:\\switch\\wine\\steamworks-local\\")-1;
+        }
+        if(!own){ result=STEAM_LEGACY_REGISTRY_CONFLICT;goto done; }
     }
-    /* Missing value is the only condition allowing creation. A too-large,
+    else
+    /* Missing value is the only other condition allowing creation. A too-large,
      * unreadable, differently typed or unknown existing value is preserved. */
     if(status!=(NTSTATUS)0xc0000034)
     { result=STEAM_LEGACY_REGISTRY_CONFLICT;goto done; }

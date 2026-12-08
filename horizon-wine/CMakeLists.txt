@@ -685,7 +685,7 @@ target_sources(wine-nx-runtime PRIVATE
     source/steam/steam_artwork.c source/diagnostics/lan_log.c
     vendor/qrcodegen/qrcodegen.c
     source/launcher_setup.c source/setup_boot.c source/forwarder.c
-    source/launcher_dlls.c source/horizon_dlls.c source/horizon_dlls_curl.c
+    source/launcher_dlls.c source/horizon_dlls.c source/horizon_dlls_curl.c source/net_ca.c
     "${CMAKE_CURRENT_BINARY_DIR}/horizon_dll_features.h")
 # What this runtime reports to the DLL repository's manifest, read from the same
 # sources horizon-dlls/tools/build-dlls.py reads what each file requires from.
@@ -745,10 +745,20 @@ if(ELF2NSO AND NPDMTOOL)
                 corkdeck_steam_api "${CMAKE_CURRENT_SOURCE_DIR}/assets/steamworks/steam_api.dll"
                 corkdeck_steam_api64 "${CMAKE_CURRENT_SOURCE_DIR}/assets/steamworks/steam_api64.dll"
                 corkdeck_steam_client "${CMAKE_CURRENT_SOURCE_DIR}/assets/steamworks/steamclient-local.dll"
+                corkdeck_steam_engine_init "${CMAKE_CURRENT_SOURCE_DIR}/assets/steamworks/corkdeck-engine-start.dll"
+                corkdeck_steam_engine_init64 "${CMAKE_CURRENT_SOURCE_DIR}/assets/steamworks/corkdeck-engine-start64.dll"
+                corkdeck_engine_ntdll "${CMAKE_CURRENT_SOURCE_DIR}/assets/steamworks/corkdeck-engine-ntdll.dll"
+                corkdeck_engine_ntdll64 "${CMAKE_CURRENT_SOURCE_DIR}/assets/steamworks/corkdeck-engine-ntdll64.dll"
+                corkdeck_cacert "${CMAKE_CURRENT_SOURCE_DIR}/assets/cacert.pem"
         DEPENDS "${HBL_NSO}" "${HBL_NPDM}" "${GAME_FORWARDER_NSO}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/assets/steamworks/steam_api.dll"
                 "${CMAKE_CURRENT_SOURCE_DIR}/assets/steamworks/steam_api64.dll"
                 "${CMAKE_CURRENT_SOURCE_DIR}/assets/steamworks/steamclient-local.dll"
+                "${CMAKE_CURRENT_SOURCE_DIR}/assets/steamworks/corkdeck-engine-start.dll"
+                "${CMAKE_CURRENT_SOURCE_DIR}/assets/steamworks/corkdeck-engine-start64.dll"
+                "${CMAKE_CURRENT_SOURCE_DIR}/assets/steamworks/corkdeck-engine-ntdll.dll"
+                "${CMAKE_CURRENT_SOURCE_DIR}/assets/steamworks/corkdeck-engine-ntdll64.dll"
+                "${CMAKE_CURRENT_SOURCE_DIR}/assets/cacert.pem"
                 "${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts/Manrope-SemiBold.ttf"
                 "${CMAKE_CURRENT_SOURCE_DIR}/assets/autorun.jpg"
                 "${CMAKE_CURRENT_SOURCE_DIR}/assets/logo.png"
@@ -870,7 +880,11 @@ target_compile_options(wine-nx-runtime PRIVATE
 target_include_directories(wine-nx-runtime PRIVATE ${WINE_SWITCH_NTDLL_INCLUDES})
 
 target_sources(wine-nx-runtime PRIVATE source/horizon_virtmem.c source/low_window.c source/native_heap.c)
-foreach(symbol _sbrk_r _free_r _malloc_usable_size_r _mallinfo_r _memalign_r _realloc_r)
+# Upstream 19466bf0: native_heap.c counts small allocations, so Mesa's memory
+# budget (os_get_available_system_memory) is answered without walking the heap.
+set_property(SOURCE source/native_heap.c APPEND PROPERTY COMPILE_OPTIONS -O2)
+foreach(symbol _sbrk_r _free_r _malloc_usable_size_r _mallinfo_r _memalign_r _realloc_r
+        _malloc_r _calloc_r os_get_available_system_memory)
     target_link_options(wine-nx-runtime PRIVATE "-Wl,--wrap=${symbol}")
 endforeach()
 
@@ -890,7 +904,7 @@ if(WINE_NX_SWAP_POC)
             svcCreateTransferMemory nvioctlNvmap_Alloc nvMapCreate svcSetMemoryAttribute svcMapMemory
             svcMapDeviceAddressSpace svcMapDeviceAddressSpaceByForce svcMapDeviceAddressSpaceAligned
             svcWaitForAddress svcSignalToAddress svcArbitrateLock svcArbitrateUnlock
-            svcWaitProcessWideKeyAtomic svcSignalProcessWideKey _malloc_r _calloc_r)
+            svcWaitProcessWideKeyAtomic svcSignalProcessWideKey)
         target_link_options(wine-nx-runtime PRIVATE "-Wl,--wrap=${symbol}")
     endforeach()
 endif()
@@ -907,7 +921,21 @@ find_library(SWITCH_TURBOJPEG turbojpeg HINTS "$ENV{DEVKITPRO}/portlibs/switch/l
 find_library(SWITCH_BZ2 bz2 HINTS "$ENV{DEVKITPRO}/portlibs/switch/lib")
 find_library(SWITCH_Z z HINTS "$ENV{DEVKITPRO}/portlibs/switch/lib")
 find_library(SWITCH_ZSTD zstd HINTS "$ENV{DEVKITPRO}/portlibs/switch/lib" REQUIRED)
-find_library(SWITCH_CURL curl HINTS "$ENV{DEVKITPRO}/portlibs/switch/lib")
+# libcurl with mbedTLS rather than the console's TLS service, when it has been
+# built (tools/curl-mbedtls/run.sh) and asked for with -DCORKDECK_MBEDTLS_CURL=ON;
+# see source/net_ca.c for why.
+option(CORKDECK_MBEDTLS_CURL "Link libcurl built with mbedTLS" OFF)
+set(CORKDECK_CURL_MBEDTLS "${CMAKE_CURRENT_SOURCE_DIR}/tools/curl-mbedtls/out/lib/libcurl.a")
+if(CORKDECK_MBEDTLS_CURL AND NOT EXISTS "${CORKDECK_CURL_MBEDTLS}")
+    message(FATAL_ERROR "CORKDECK_MBEDTLS_CURL: run tools/curl-mbedtls/run.sh first")
+endif()
+if(CORKDECK_MBEDTLS_CURL)
+    set(SWITCH_CURL "${CORKDECK_CURL_MBEDTLS}")
+    message(STATUS "libcurl: mbedTLS build ${SWITCH_CURL}")
+else()
+    find_library(SWITCH_CURL curl HINTS "$ENV{DEVKITPRO}/portlibs/switch/lib")
+    message(STATUS "libcurl: devkitPro build ${SWITCH_CURL}")
+endif()
 find_library(SWITCH_MINIZIP minizip HINTS "$ENV{DEVKITPRO}/portlibs/switch/lib" REQUIRED)
 find_library(SWITCH_MBEDTLS mbedtls HINTS "$ENV{DEVKITPRO}/portlibs/switch/lib")
 find_library(SWITCH_MBEDX509 mbedx509 HINTS "$ENV{DEVKITPRO}/portlibs/switch/lib")
@@ -986,6 +1014,16 @@ if(WINE_NX_MESA_SWITCH_DIR)
         "${CMAKE_CURRENT_SOURCE_DIR}/../dlls/winevulkan"
     )
     target_sources(wine-nx-runtime PRIVATE $<TARGET_OBJECTS:wine-winevulkan-unix-real>)
+    # Upstream e7168c3f: the shader compiler's temporary allocations are reused.
+    option(WINE_NX_SHADER_ALLOC_CACHE "Reuse temporary native shader compiler allocations" ON)
+    if(WINE_NX_SHADER_ALLOC_CACHE)
+        target_sources(wine-nx-runtime PRIVATE source/shader_compile.c source/shader_alloc_cache.c)
+        target_link_options(wine-nx-runtime PRIVATE -Wl,--wrap=nak_compile_shader)
+        set_property(SOURCE source/shader_compile.c source/shader_alloc_cache.c
+            APPEND PROPERTY COMPILE_OPTIONS -O2)
+        set_property(SOURCE source/native_heap.c
+            APPEND PROPERTY COMPILE_DEFINITIONS WINE_NX_SHADER_ALLOC_CACHE)
+    endif()
     option(WINE_NX_LSFG "Enable the GPL LSFG-VK frame-generation backend" ON)
     if(WINE_NX_LSFG)
         include(cmake/LsfgVk.cmake)

@@ -57,6 +57,9 @@ struct nx_prof_thread
     s32 core;       /* as the thread saw itself when it registered */
     int fixed;      /* the program chose its cores */
     int helper;
+    int pipeline;   /* compiling a Vulkan pipeline on any core, until it is done */
+    s32 pipeline_core;
+    u64 pipeline_mask;
     char name[32];
     s32 app_core, app_priority;
     u64 app_mask;
@@ -359,6 +362,58 @@ static int restore_thread_locked( struct nx_prof_thread *thread, s32 core, u32 m
     }
     thread->helper = 0;
     return 1;
+}
+
+/* Upstream e823a778: a pipeline is compiled on the calling thread, which the
+ * balancer may hold to one core while the others idle. For the compilation it
+ * may run on any of the application's cores; afterwards it goes back. 0 when
+ * the thread is not one of the program's, chose its cores itself, or is
+ * already a worker of its own. */
+unsigned int wine_nx_thread_pipeline_begin( void )
+{
+    Handle handle = threadGetCurHandle();
+    unsigned int i, token = 0;
+    u64 mask;
+
+    pthread_mutex_lock( &registry_mutex );
+    for (i = 0; i < NX_PROF_MAX_THREADS; i++)
+    {
+        struct nx_prof_thread *thread = &registry[i];
+
+        if (thread->handle != handle || thread->kind != 'w') continue;
+        if (thread->fixed || thread->helper || thread->pipeline) break;
+        if (R_FAILED( svcGetInfo( &mask, InfoType_CoreMask, CUR_PROCESS_HANDLE, 0 ) ) ||
+            !(mask &= wine_nx_application_core_mask & 7) ||
+            R_FAILED( svcGetThreadCoreMask( &thread->pipeline_core, &thread->pipeline_mask, handle ) )) break;
+        if (thread->pipeline_mask == mask) break;  /* it may run anywhere already */
+        if (R_FAILED( svcSetThreadCoreMask( handle, -1, (u32)mask ) )) break;
+        thread->pipeline = 1;
+        if (thread->teb && &horizon_follow_thread_cores)
+            horizon_follow_thread_cores( (void *)(uintptr_t)thread->teb, (unsigned int)mask );
+        token = i + 1;
+        break;
+    }
+    pthread_mutex_unlock( &registry_mutex );
+    return token;
+}
+
+void wine_nx_thread_pipeline_end( unsigned int token )
+{
+    struct nx_prof_thread *thread;
+    int restored = 1;
+
+    if (!token || token > NX_PROF_MAX_THREADS) return;
+    pthread_mutex_lock( &registry_mutex );
+    thread = &registry[token - 1];
+    if (thread->handle == threadGetCurHandle() && thread->pipeline)
+    {
+        thread->pipeline = 0;
+        restored = R_SUCCEEDED( svcSetThreadCoreMask( thread->handle, thread->pipeline_core, (u32)thread->pipeline_mask ) );
+        if (restored && thread->teb && &horizon_follow_thread_cores)
+            horizon_follow_thread_cores( (void *)(uintptr_t)thread->teb, (unsigned int)thread->pipeline_mask );
+    }
+    pthread_mutex_unlock( &registry_mutex );
+    if (!restored) wine_nx_runtime_trace( "[CORES] Vulkan compilation: could not restore affinity" );
 }
 
 void wine_nx_thread_set_name( unsigned int tid, const char *name )
@@ -1183,7 +1238,8 @@ void wine_nx_thread_balance( void )
         struct nx_prof_thread *thread = &registry[i];
         s32 core;
 
-        if (!thread->handle || thread->kind != 'w' || thread->helper) continue;
+        /* A thread compiling a pipeline runs where it can until it is done. */
+        if (!thread->handle || thread->kind != 'w' || thread->helper || thread->pipeline) continue;
         balance[count].load = loads[i];
         balance[count].fixed = thread->fixed;
         balance[count].core = -1;

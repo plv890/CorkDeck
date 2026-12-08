@@ -74,6 +74,16 @@ done
 for file in "$horizon_wine"/source/steam/*.c "$horizon_wine"/source/app/*.c "$horizon_wine"/source/shell/*.c; do
     [ -f "$file" ] && sources="$sources $file"
 done
+cat > "$build/dxvk_payload_stub.c" <<'EOF'
+#include "dxvk_releases.h"
+int dxvk_payload_has_d3d11( enum dxvk_source source, const char *runtime_dir,
+                           unsigned short machine, const char *version )
+{
+    (void)source; (void)runtime_dir; (void)machine; (void)version;
+    return 0;
+}
+EOF
+sources="$sources $build/dxvk_payload_stub.c"
 # shellcheck disable=SC2086
 clang -std=gnu11 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
     -I "$horizon_wine/source" $(sdl2-config --cflags) -I/opt/homebrew/include -I/opt/homebrew/opt/openssl/include \

@@ -87,6 +87,11 @@ static int carried(const char *folder,const char *payload,unsigned index) {
     if(!ok||!steam_file_replace(temporary,payload)){unlink(temporary);return 0;}
     return matches(payload,index);
 }
+/* A language the program was given for itself: it goes over the installation's and the console's. */
+static char game_language[32];
+void steam_local_game_language(const char *steam_language) {
+    snprintf(game_language,sizeof(game_language),"%s",steam_language&&steam_language_valid(steam_language)?steam_language:"");
+}
 static int config(const char *source,const char *destination,uint32_t app,uint64_t account,unsigned index,const char *language) {
     static const struct{const char *key,*prefix;} versions[]={
         {"user","SteamUser"},{"apps","STEAMAPPS_INTERFACE_VERSION"},{"utils","SteamUtils"},
@@ -146,6 +151,7 @@ int steam_local_prepare(const char *root,const char *executable,unsigned executa
         }
     }
     fclose(f);if(!registered||!app||!owner)return STEAM_LOCAL_NONE;
+    if(game_language[0])snprintf(language,sizeof(language),"%s",game_language);
     int found=0;
     for(unsigned index=0;index<2;++index){
         if(payloads[index].machine!=executable_machine)continue;
@@ -180,6 +186,58 @@ int steam_local_prepare(const char *root,const char *executable,unsigned executa
     }
     return found?STEAM_LOCAL_READY:STEAM_LOCAL_NONE;
 }
+
+/* A launch backed by Valve's client must use the game's original Steam API.
+ * Replace only a known CorkDeck DLL and keep its original backup intact. */
+int steam_local_restore_original(const char *executable, unsigned executable_machine)
+{
+    char directory[1024], target[1024], backup[1100], temporary[1100], hash[65], copied[65];
+    unsigned char *data;
+    struct stat info;
+    FILE *file;
+    char *slash;
+    unsigned int index;
+    int ok;
+
+    if (!executable || strlen(executable) >= sizeof(directory) || !directories(executable))
+        return STEAM_LOCAL_NONE;
+    strcpy(directory, executable);
+    if (!(slash = strrchr(directory, '/'))) return STEAM_LOCAL_NONE;
+    *slash = 0;
+    for (index = 0; index < sizeof(payloads) / sizeof(payloads[0]); ++index)
+        if (payloads[index].machine == executable_machine) break;
+    if (index == sizeof(payloads) / sizeof(payloads[0])) return STEAM_LOCAL_NONE;
+    if (!join(target, directory, payloads[index].name)) return STEAM_LOCAL_CONFLICT;
+    if (kind(target) == 0) return STEAM_LOCAL_NONE;
+    if (!hash_file(target, hash)) return STEAM_LOCAL_IO;
+    if (strcmp(hash, payloads[index].hash) && !previous_payload(index, hash)) return STEAM_LOCAL_NONE;
+
+    snprintf(backup, sizeof(backup), "%s.autorun-original", target);
+    if (lstat(backup, &info) || !S_ISREG(info.st_mode) || info.st_size < 64 || info.st_size > 4 * 1024 * 1024)
+        return STEAM_LOCAL_CONFLICT;
+    if (!hash_file(backup, hash)) return STEAM_LOCAL_IO;
+    if (!strcmp(hash, payloads[index].hash) || previous_payload(index, hash)) return STEAM_LOCAL_CONFLICT;
+    if (!(data = malloc(info.st_size))) return STEAM_LOCAL_IO;
+    file = fopen(backup, "rb");
+    ok = file && fread(data, 1, info.st_size, file) == (size_t)info.st_size;
+    if (file) fclose(file);
+    if (!ok || machine(data, info.st_size) != executable_machine)
+    {
+        free(data);
+        return STEAM_LOCAL_CONFLICT;
+    }
+
+    snprintf(temporary, sizeof(temporary), "%s.corkdeck-original-part", target);
+    file = fopen(temporary, "wbx");
+    if (!file) { free(data); return STEAM_LOCAL_IO; }
+    ok = fwrite(data, 1, info.st_size, file) == (size_t)info.st_size && !fflush(file) && !fsync(fileno(file));
+    if (fclose(file)) ok = 0;
+    free(data);
+    if (ok) ok = hash_file(temporary, copied) && !strcmp(hash, copied) && steam_file_replace(temporary, target);
+    if (!ok) { unlink(temporary); return STEAM_LOCAL_IO; }
+    return STEAM_LOCAL_READY;
+}
+
 const char *steam_local_error(int result) {
     switch(result){
     case STEAM_LOCAL_PAYLOAD_MISSING:return "Verified local Steamworks DLLs are missing. Install the matching runtime component.";
@@ -258,6 +316,24 @@ static int legacy_carried(const char *root,const char *provider,const char *clie
     if(!ok||!steam_file_replace(temporary,client)){unlink(temporary);return 0;}
     return legacy_matches(client,size,hash);
 }
+unsigned steam_install_app_id(const char *executable) {
+    char base[1024],marker[1024],line[256];uint64_t app=0;FILE *f;struct stat s;int registered=0;
+    if(!executable||strlen(executable)>=sizeof(base)||!directories(executable))return 0;
+    strcpy(base,executable);
+    for(unsigned depth=0;depth<9;++depth){
+        char *slash=strrchr(base,'/');if(!slash)return 0;*slash=0;
+        if(!join(marker,base,"autorun-steam-install.ini"))return 0;
+        if(regular(marker))break;
+    }
+    if(!regular(marker)||lstat(marker,&s)||s.st_size>4096||!(f=fopen(marker,"rb")))return 0;
+    while(fgets(line,sizeof(line),f)){
+        line[strcspn(line,"\r\n")]=0;
+        if(!strcmp(line,"autorun_steam_install=1"))registered=1;
+        else if(!strncmp(line,"appid=",6)&&!legacy_number(line+6,UINT32_MAX,&app))app=0;
+    }
+    fclose(f);
+    return registered?(unsigned)app:0;
+}
 int steam_legacy_prepare(const char *root,const char *executable,unsigned arch,
                          struct steam_legacy_context *context) {
     static const char steam_hash[]=STEAM_LEGACY_DLL_SHA256;
@@ -331,9 +407,91 @@ int steam_legacy_prepare(const char *root,const char *executable,unsigned arch,
     if(!(f=fopen(temp,"wb")))return STEAM_LOCAL_IO;
     int ok=fprintf(f,"[autorun]\nlocal_client_adapter=1\napp_id=%u\nsteam_id=%llu\ninstall_dir=%s\nlanguage=%s\nui_language=%s\n",
                    (unsigned)app,(unsigned long long)owner,install_dos,
-                   nx_system_language().steam,nx_system_language().steam)>0;
+                   game_language[0]?game_language:nx_system_language().steam,nx_system_language().steam)>0;
     if(fflush(f)||fsync(fileno(f)))ok=0;if(fclose(f))ok=0;
     if(!ok){unlink(temp);return STEAM_LOCAL_IO;}
     if(!steam_file_replace(temp,settings))return STEAM_LOCAL_IO;
     context->app_id=(unsigned)app;return STEAM_LOCAL_READY;
+}
+
+/* Steam engine: Valve's own client engine for a program whose protection asks for
+ * the running Steam client and accepts only Valve's signed library. The files
+ * come out of the package of Valve's current Windows client (the shell fetches
+ * it); CorkDeck's small starter library, carried in the application, starts the
+ * engine in the program before its entry point. */
+extern const unsigned char corkdeck_steam_engine_init[] __attribute__((weak));
+extern const size_t corkdeck_steam_engine_init_size __attribute__((weak));
+extern const unsigned char corkdeck_engine_ntdll[] __attribute__((weak));
+extern const size_t corkdeck_engine_ntdll_size __attribute__((weak));
+extern const unsigned char corkdeck_engine_ntdll64[] __attribute__((weak));
+extern const size_t corkdeck_engine_ntdll64_size __attribute__((weak));
+extern const unsigned char corkdeck_steam_engine_init64[] __attribute__((weak));
+extern const size_t corkdeck_steam_engine_init64_size __attribute__((weak));
+const struct steam_engine_file steam_engine_files[STEAM_ENGINE_FILES]={
+    {"steamclient.dll",21837464u,"7388369f247540f125e4f766952e66afff4f292d9f3c501ff5cc9bd5ba7e590e"},
+    {"steamclient64.dll",26787480u,"669fa08e259277fbf5a1dfe15ce88afe734e89151194304b44d92f418dcc985b"},
+    {"tier0_s.dll",347800u,"ff9cee82f4fc72e5a3edc564ae40f50e109f9f24060559ab47eff9d72c2c2bce"},
+    {"tier0_s64.dll",888984u,"d52dab31d164fccae9f8b4e7e68cfbe1ccd3b9ec2db69b8225de412e46236c07"},
+    {"vstdlib_s.dll",412312u,"e1484a48741580cfba9a66a2f7c6a2642895bd4e524141d2df3d3cc82ea1c7e3"},
+    {"vstdlib_s64.dll",514200u,"d1b604121cc8aea3ad49e60a9ed861e8afdee873d4ac3ba509bbec7e5b9f18ab"}};
+/* The first-generation and current Steam wrappers keep their loader in a
+ * ".bind" section: recognised from the file, never from a title. */
+int steam_engine_program(const char *executable) {
+    unsigned char bytes[4096];size_t n;FILE *f;int found=0;
+    if(!regular(executable)||!(f=fopen(executable,"rb")))return 0;
+    n=fread(bytes,1,sizeof(bytes),f);fclose(f);
+    if(n>=64&&!memcmp(bytes,"MZ",2)){
+        uint32_t pe=(uint32_t)bytes[60]|(uint32_t)bytes[61]<<8|(uint32_t)bytes[62]<<16|(uint32_t)bytes[63]<<24;
+        if(pe<n&&n-pe>=24&&!memcmp(bytes+pe,"PE\0\0",4)){
+            unsigned count=bytes[pe+6]|(unsigned)bytes[pe+7]<<8,optional=bytes[pe+20]|(unsigned)bytes[pe+21]<<8;
+            for(size_t at=(size_t)pe+24+optional;count--&&at+40<=n;at+=40)
+                if(!memcmp(bytes+at,".bind\0\0\0",8)){found=1;break;}
+        }
+    }
+    return found;
+}
+int steam_engine_folder(const char *root,char out[1024]) {
+    char parent[1024];
+    if(!join(parent,root,"steamworks-local")||!join(out,parent,"valve-client"))return 0;
+    if((mkdir(parent,0777)&&errno!=EEXIST)||(mkdir(out,0777)&&errno!=EEXIST))return 0;
+    return 1;
+}
+/* Ready when every file of Valve's has its size (each was checked by SHA-256
+ * when it was taken out of the package) and the starter is this build's. */
+/* The starter of one width, written beside Valve's files unless the same bytes are there. */
+static int engine_starter(const char *folder,const char *name,const unsigned char *bytes,size_t size) {
+    char file[1024],temporary[1100];struct stat s;FILE *out;int ok;
+    if(!bytes||!size||!join(file,folder,name))return 0;
+    if(!lstat(file,&s)&&S_ISREG(s.st_mode)&&(size_t)s.st_size==size){
+        FILE *in=fopen(file,"rb");unsigned char *have;int same=0;
+        if(in&&(have=malloc(size))){
+            same=fread(have,1,size,in)==size&&!memcmp(have,bytes,size);
+            free(have);
+        }
+        if(in)fclose(in);
+        if(same)return 1;
+    }
+    snprintf(temporary,sizeof(temporary),"%s.corkdeck-part",file);
+    if(!(out=fopen(temporary,"wb")))return 0;
+    ok=fwrite(bytes,1,size,out)==size&&!fflush(out)&&!fsync(fileno(out));
+    if(fclose(out))ok=0;
+    if(!ok||!steam_file_replace(temporary,file)){unlink(temporary);return 0;}
+    return 1;
+}
+int steam_engine_ready_for(const char *root,int sixty_four) {
+    char folder[1024],file[1024];struct stat s;
+    if(!steam_engine_folder(root,folder))return 0;
+    for(unsigned i=0;i<STEAM_ENGINE_FILES;++i)
+        if(!join(file,folder,steam_engine_files[i].name)||lstat(file,&s)||!S_ISREG(s.st_mode)||
+           (uint64_t)s.st_size!=steam_engine_files[i].size)return 0;
+    if(sixty_four){
+        if(!join(file,folder,STEAM_ENGINE_NTDLL_FOLDER64)||(mkdir(file,0777)&&errno!=EEXIST)||
+           !&corkdeck_engine_ntdll64_size||!engine_starter(file,"ntdll.dll",corkdeck_engine_ntdll64,corkdeck_engine_ntdll64_size))return 0;
+        return &corkdeck_steam_engine_init64_size&&
+               engine_starter(folder,STEAM_ENGINE_STARTER64,corkdeck_steam_engine_init64,corkdeck_steam_engine_init64_size);
+    }
+    if(!join(file,folder,STEAM_ENGINE_NTDLL_FOLDER)||(mkdir(file,0777)&&errno!=EEXIST)||
+       !&corkdeck_engine_ntdll_size||!engine_starter(file,"ntdll.dll",corkdeck_engine_ntdll,corkdeck_engine_ntdll_size))return 0;
+    return &corkdeck_steam_engine_init_size&&
+           engine_starter(folder,STEAM_ENGINE_STARTER,corkdeck_steam_engine_init,corkdeck_steam_engine_init_size);
 }

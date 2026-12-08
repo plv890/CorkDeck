@@ -49,6 +49,8 @@
 /* The family the program opened a socket with (horizon.c): Horizon's sockets
  * are all IPv4, and an AF_INET6 one is IPv4 underneath. */
 extern unsigned int horizon_server_sock_family( unsigned int handle );
+/* Pages of a view read on demand, brought in before a send passes them on (horizon.c). */
+extern void horizon_touch_buffer( const void *buffer, size_t size );
 #endif
 
 #ifdef HAVE_NETIPX_IPX_H
@@ -1232,6 +1234,11 @@ static NTSTATUS sock_send( HANDLE handle, HANDLE event, PIO_APC_ROUTINE apc, voi
     unsigned int status;
     ULONG options;
 
+#ifdef __SWITCH__
+    for (unsigned int i = 0; i < async->count; i++)
+        horizon_touch_buffer( async->iov[i].iov_base, async->iov[i].iov_len );
+#endif
+
     SERVER_START_REQ( send_socket )
     {
         req->flags = server_flags;
@@ -2125,8 +2132,12 @@ NTSTATUS sock_ioctl( HANDLE handle, HANDLE event, PIO_APC_ROUTINE apc, void *apc
 
                 if (setsockopt( fd, IPPROTO_TCP, TCP_KEEPIDLE, &idle, sizeof(int) ) < 0)
                 {
+#ifndef __SWITCH__
                     status = STATUS_INVALID_PARAMETER;
                     break;
+#endif
+                    /* Horizon's bsd service may refuse the timing: keepalive
+                     * itself is on, which is what matters to the program. */
                 }
 #else
                 FIXME("ignoring keepalive timeout\n");
@@ -2139,7 +2150,11 @@ NTSTATUS sock_ioctl( HANDLE handle, HANDLE event, PIO_APC_ROUTINE apc, void *apc
                 int interval = max( 1, (k->keepaliveinterval + 500) / 1000 );
 
                 if (setsockopt( fd, IPPROTO_TCP, TCP_KEEPINTVL, &interval, sizeof(int) ) < 0)
+                {
+#ifndef __SWITCH__
                     status = STATUS_INVALID_PARAMETER;
+#endif
+                }
 #else
                 FIXME("ignoring keepalive interval\n");
 #endif

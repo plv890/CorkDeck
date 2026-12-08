@@ -907,9 +907,17 @@ static int backend_root_version( const struct release_backend *backend, const ch
         (size_t)snprintf( path, sizeof(path), "%s/%s-manifest.json", root, backend->id ) >= sizeof(path)) return 0;
     if (!manifest_version( path, NULL, found, sizeof(found) ))
     {
-        if (!validate_payload( backend, root, machine, "" ) ||
-            (size_t)snprintf( path, sizeof(path), "%s/build-manifest.json", runtime_dir ) >= sizeof(path) ||
-            !manifest_version( path, backend->id, found, sizeof(found) )) return 0;
+        if (!validate_payload( backend, root, machine, "" )) return 0;
+        if ((size_t)snprintf( path, sizeof(path), "%s/build-manifest.json", runtime_dir ) >= sizeof(path) ||
+            !manifest_version( path, backend->id, found, sizeof(found) ))
+        {
+            /* The DLL repository's 32-bit d3d9 carries no manifest of its own: it is
+             * built from the same pinned DXVK as the 64-bit payload, which has one. */
+            if (machine != 0x014c || !backend->x64 ||
+                !payload_path( backend, runtime_dir, 0x8664, "", root, sizeof(root) ) ||
+                (size_t)snprintf( path, sizeof(path), "%s/%s-manifest.json", root, backend->id ) >= sizeof(path) ||
+                !manifest_version( path, NULL, found, sizeof(found) )) return 0;
+        }
     }
     if (strlen( found ) >= size) return 0;
     strcpy( version, found );
@@ -1044,6 +1052,23 @@ int dxvk_release_installed( enum dxvk_source source, const char *runtime_dir, un
 {
     return source >= 0 && source < DXVK_SOURCE_COUNT &&
            backend_release_installed( dxvk_backends[source], runtime_dir, machine, version );
+}
+
+/* The bundled 32-bit payload is DXVK's d3d9 alone; Direct3D 10 and 11 need a release's
+ * d3d10core.dll, d3d11.dll and dxgi.dll beside it. */
+int dxvk_payload_has_d3d11( enum dxvk_source source, const char *runtime_dir, unsigned short machine, const char *version )
+{
+    char path[920];
+    struct stat st;
+    size_t length;
+
+    if (source < 0 || source >= DXVK_SOURCE_COUNT ||
+        !payload_path( dxvk_backends[source], runtime_dir, machine, version, path, sizeof(path) - 16 )) return 0;
+    length = strlen( path );
+    snprintf( path + length, sizeof(path) - length, "/d3d11.dll" );
+    if (stat( path, &st ) || !S_ISREG( st.st_mode )) return 0;
+    snprintf( path + length, sizeof(path) - length, "/dxgi.dll" );
+    return !stat( path, &st ) && S_ISREG( st.st_mode );
 }
 
 int dxvk_root_version( enum dxvk_source source, const char *runtime_dir, unsigned short machine, char *version, size_t size )

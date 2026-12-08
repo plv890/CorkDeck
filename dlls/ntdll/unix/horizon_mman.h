@@ -35,6 +35,7 @@
  * chunk around it, the granularity Windows itself reserves in. The pages the
  * program did not ask for stay inaccessible, so touching them still faults. */
 #define HORIZON_COMMIT_CHUNK ((size_t)0x10000)
+#define HORIZON_ANON_RETRY_MIN ((size_t)0x8000)
 #define MAP_EXCL            0x400000
 #define MAP_FAILED    ((void *)-1)
 

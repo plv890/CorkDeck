@@ -8,9 +8,9 @@ import subprocess
 import zipfile
 
 
-ATMOSPHERE_ZIP_SHA256 = "29ce59ae237be59cd20c15fff46cd1f5e127ec2b607e65a3412e396797448649"
-PACKAGE3_SHA256 = "f162a419887374028103e097dc5679f97b3b22501fee667405a3bc965eeaa3f2"
-HOC_ZIP_SHA256 = "48a57eef49032cbae615074676df4a5fb017aff40be3f45734a158d5b19ffa00"
+ATMOSPHERE_ZIP_SHA256 = "57d0019ff430af4b712899ff58fd341da8d9ed38159c51ade8e29fd42ecb2dda"
+PACKAGE3_SHA256 = "946bb5a85c35b1204dfeae230ad3415803e0848745bb41f8e0ccee4ff27a96f9"
+HOC_ZIP_SHA256 = "cd943d0c8f7c8454c1fa85b87a55f6ca3b7a7c78084f37183929bc76c13455a4"
 
 
 def digest(data):
@@ -46,14 +46,14 @@ args = parser.parse_args()
 
 archive = args.atmosphere_zip.read_bytes()
 if digest(archive) != ATMOSPHERE_ZIP_SHA256:
-    raise SystemExit("Atmosphere 1.11.2 release archive hash mismatch")
+    raise SystemExit("Atmosphere 1.12.2 release archive hash mismatch")
 with zipfile.ZipFile(args.atmosphere_zip) as z:
     package3 = z.read("atmosphere/package3")
 if digest(package3) != PACKAGE3_SHA256:
-    raise SystemExit("Atmosphere 1.11.2 package3 hash mismatch")
+    raise SystemExit("Atmosphere 1.12.2 package3 hash mismatch")
 hoc_archive = args.hoc_zip.read_bytes()
 if digest(hoc_archive) != HOC_ZIP_SHA256:
-    raise SystemExit("HOC 2.5.1 release archive hash mismatch")
+    raise SystemExit("HOC 2.6.1 release archive hash mismatch")
 with zipfile.ZipFile(args.hoc_zip) as z:
     released_hoc = z.read("atmosphere/kips/hoc.kip")
 
@@ -83,16 +83,35 @@ if config_size < 12 or config_size > len(hoc) - offset:
     raise SystemExit("HOC CUST symbol does not fit in the KIP")
 released_offset = released_hoc.find(b"CUST", 256)
 if released_offset < 0 or released_hoc.find(b"CUST", released_offset + 4) >= 0 or \
-        released_hoc[released_offset:released_offset + config_size] != hoc[offset:offset + config_size]:
-    raise SystemExit("Patched HOC settings layout differs from the 2.5.1 release")
+        released_offset + config_size > len(released_hoc):
+    raise SystemExit("The HOC 2.6.1 release has no single CUST table of the expected size")
+released_table = released_hoc[released_offset:released_offset + config_size]
+built_table = hoc[offset:offset + config_size]
+if released_table[:8] != built_table[:8]:
+    raise SystemExit("Patched HOC CUST revision differs from the 2.6.1 release")
+# The release binary was built with a different KIP version and a few different default
+# values than its tagged source. Values are fine (the owner's settings replace them); a
+# shifted layout is not, and it would show as differences all over the table.
+changed = [i for i in range(12, config_size, 4) if released_table[i:i + 4] != built_table[i:i + 4]]
+if len(changed) > 16:
+    raise SystemExit(f"Patched HOC settings layout differs from the 2.6.1 release ({len(changed)} fields)")
+print("HOC defaults that differ from the release:", ", ".join(str(i) for i in changed) or "none")
+released_version = int.from_bytes(released_table[8:12], "little")
+if version != released_version:
+    # hoc-clk from the same release checks this number against its own.
+    patched = bytearray(hoc)
+    patched[offset + 8:offset + 12] = released_version.to_bytes(4, "little")
+    hoc = data["loader-hoc.kip"] = bytes(patched)
+    print(f"HOC KIP version {version} set to the release's {released_version}")
+    version = released_version
 hoc_code = bytearray(hoc)
 hoc_code[offset + 12:offset + config_size] = bytes(config_size - 12)
 
 romfs = args.output / "romfs" / "setup"
 romfs.mkdir(parents=True, exist_ok=True)
 (romfs / "exosphere-hoc.bin").unlink(missing_ok=True)
-for name, source in files.items():
-    shutil.copyfile(source, romfs / name)
+for name in files:
+    (romfs / name).write_bytes(data[name])
 shutil.copyfile(args.atmosphere_license, romfs / "LICENSE.Atmosphere")
 shutil.copyfile(args.hoc_license, romfs / "LICENSE.HOC")
 
@@ -100,8 +119,8 @@ header = """#ifndef WINE_NX_SETUP_BOOT_MANIFEST_H
 #define WINE_NX_SETUP_BOOT_MANIFEST_H
 static const struct setup_boot_manifest setup_boot_release_manifest = {
     .version = 2,
-    .release = "ams-1.11.2-hoc-2.5.1",
-    .atmosphere_version = UINT32_C(0x010b02),
+    .release = "ams-1.12.2-hoc-2.6.1",
+    .atmosphere_version = UINT32_C(0x010c02),
 """
 for field, name in (("stock", "loader-stock.kip"), ("hoc", "loader-hoc.kip"),
                     ("mesosphere", "mesosphere.bin")):
@@ -113,5 +132,5 @@ header += f"    .hoc_config_revision = {revision},\n"
 header += f"    .hoc_kip_version = {version},\n"
 header += "};\n#endif\n"
 (args.output / "setup_boot_manifest.h").write_text(header)
-print(f"Boot bundle: Atmosphere 1.11.2, HOC 2.5.1 KIP version {version}, CUST revision {revision}")
+print(f"Boot bundle: Atmosphere 1.12.2, HOC 2.6.1 KIP version {version}, CUST revision {revision}")
 print(args.output)

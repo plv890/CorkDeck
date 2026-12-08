@@ -345,6 +345,72 @@ static unsigned int horizon_registry_init(void)
 
         horizon_reg_load( &horizon_registry, machine, wic_registry_hive, sizeof(wic_registry_hive) - 1, &wic_errors );
     }
+    /* The cryptographic providers rsaenh.dll and dssenh.dll write when they
+     * are registered (make-classes-reg.py reads them from their scripts). The
+     * card's classes.reg is written from the DLL manifest, which has COM
+     * classes only, so without these CryptAcquireContext finds no provider and
+     * CryptProtectData fails: Steam's client keeps its login with it. */
+    {
+        static const char crypto_hive[] =
+            "WINE REGISTRY Version 2\n"
+            "[Software\\\\Microsoft\\\\Cryptography\\\\Defaults\\\\Provider\\\\Microsoft Base DSS Cryptographic Provider]\n"
+            "\"Image Path\"=\"C:\\\\windows\\\\system32\\\\dssenh.dll\"\n"
+            "\"Type\"=dword:00000003\n"
+            "[Software\\\\Microsoft\\\\Cryptography\\\\Defaults\\\\Provider\\\\Microsoft Base DSS and Diffie-Hellman Cryptographic Provider]\n"
+            "\"Image Path\"=\"C:\\\\windows\\\\system32\\\\dssenh.dll\"\n"
+            "\"Type\"=dword:0000000d\n"
+            "[Software\\\\Microsoft\\\\Cryptography\\\\Defaults\\\\Provider\\\\Microsoft Enhanced DSS and Diffie-Hellman Cryptographic Provider]\n"
+            "\"Image Path\"=\"C:\\\\windows\\\\system32\\\\dssenh.dll\"\n"
+            "\"Type\"=dword:0000000d\n"
+            "[Software\\\\Microsoft\\\\Cryptography\\\\Defaults\\\\Provider\\\\Microsoft DH SChannel Cryptographic Provider]\n"
+            "\"Image Path\"=\"C:\\\\windows\\\\system32\\\\dssenh.dll\"\n"
+            "\"Type\"=dword:00000012\n"
+            "[Software\\\\Microsoft\\\\Cryptography\\\\Defaults\\\\Provider Types\\\\Type 003]\n"
+            "\"Name\"=\"Microsoft Base DSS Cryptographic Provider\"\n"
+            "\"TypeName\"=\"DSS Signature\"\n"
+            "[Software\\\\Microsoft\\\\Cryptography\\\\Defaults\\\\Provider Types\\\\Type 013]\n"
+            "\"Name\"=\"Microsoft Enhanced DSS and Diffie-Hellman Cryptographic Provider\"\n"
+            "\"TypeName\"=\"DSS Signature with Diffie-Hellman Key Exchange\"\n"
+            "[Software\\\\Microsoft\\\\Cryptography\\\\Defaults\\\\Provider Types\\\\Type 018]\n"
+            "\"Name\"=\"Microsoft DH SChannel Cryptographic Provider\"\n"
+            "\"TypeName\"=\"Diffie-Hellman SChannel\"\n"
+            "[Software\\\\Microsoft\\\\Cryptography\\\\Defaults\\\\Provider\\\\Microsoft Base Cryptographic Provider v1.0]\n"
+            "\"Image Path\"=\"C:\\\\windows\\\\system32\\\\rsaenh.dll\"\n"
+            "\"Type\"=dword:00000001\n"
+            "\"Signature\"=hex:de,ad,be,ef\n"
+            "[Software\\\\Microsoft\\\\Cryptography\\\\Defaults\\\\Provider\\\\Microsoft Enhanced Cryptographic Provider v1.0]\n"
+            "\"Image Path\"=\"C:\\\\windows\\\\system32\\\\rsaenh.dll\"\n"
+            "\"Type\"=dword:00000001\n"
+            "\"Signature\"=hex:de,ad,be,ef\n"
+            "[Software\\\\Microsoft\\\\Cryptography\\\\Defaults\\\\Provider\\\\Microsoft Enhanced RSA and AES Cryptographic Provider]\n"
+            "\"Image Path\"=\"C:\\\\windows\\\\system32\\\\rsaenh.dll\"\n"
+            "\"Type\"=dword:00000018\n"
+            "\"Signature\"=hex:de,ad,be,ef\n"
+            "[Software\\\\Microsoft\\\\Cryptography\\\\Defaults\\\\Provider\\\\Microsoft Enhanced RSA and AES Cryptographic Provider (Prototype)]\n"
+            "\"Image Path\"=\"C:\\\\windows\\\\system32\\\\rsaenh.dll\"\n"
+            "\"Type\"=dword:00000018\n"
+            "\"Signature\"=hex:de,ad,be,ef\n"
+            "[Software\\\\Microsoft\\\\Cryptography\\\\Defaults\\\\Provider\\\\Microsoft RSA SChannel Cryptographic Provider]\n"
+            "\"Image Path\"=\"C:\\\\windows\\\\system32\\\\rsaenh.dll\"\n"
+            "\"Type\"=dword:0000000c\n"
+            "\"Signature\"=hex:de,ad,be,ef\n"
+            "[Software\\\\Microsoft\\\\Cryptography\\\\Defaults\\\\Provider\\\\Microsoft Strong Cryptographic Provider]\n"
+            "\"Image Path\"=\"C:\\\\windows\\\\system32\\\\rsaenh.dll\"\n"
+            "\"Type\"=dword:00000001\n"
+            "\"Signature\"=hex:de,ad,be,ef\n"
+            "[Software\\\\Microsoft\\\\Cryptography\\\\Defaults\\\\Provider Types\\\\Type 001]\n"
+            "\"Name\"=\"Microsoft Enhanced Cryptographic Provider v1.0\"\n"
+            "\"TypeName\"=\"RSA Full (Signature and Key Exchange)\"\n"
+            "[Software\\\\Microsoft\\\\Cryptography\\\\Defaults\\\\Provider Types\\\\Type 012]\n"
+            "\"Name\"=\"Microsoft RSA SChannel Cryptographic Provider\"\n"
+            "\"TypeName\"=\"RSA SChannel\"\n"
+            "[Software\\\\Microsoft\\\\Cryptography\\\\Defaults\\\\Provider Types\\\\Type 024]\n"
+            "\"Name\"=\"Microsoft Enhanced RSA and AES Cryptographic Provider\"\n"
+            "\"TypeName\"=\"RSA Full and AES\"\n";
+        unsigned int crypto_errors = 0;
+
+        horizon_reg_load( &horizon_registry, machine, crypto_hive, sizeof(crypto_hive) - 1, &crypto_errors );
+    }
     horizon_registry_move_hives( HORIZON_REGISTRY_DIR );
     horizon_registry_load_hive( machine, HORIZON_REGISTRY_SUBDIR "system.reg" );
     horizon_registry_load_hive( user, HORIZON_REGISTRY_SUBDIR "user.reg" );

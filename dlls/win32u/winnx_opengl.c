@@ -257,7 +257,12 @@ static BOOL nx_drawable_swap( struct opengl_drawable *base )
     ret = funcs->p_eglSwapBuffers( egl->display, base->surface );
     __atomic_add_fetch( &wine_nx_gl_swap_time, horizon_interrupt_time() - start, __ATOMIC_RELAXED );
     __atomic_add_fetch( &wine_nx_gl_swaps, 1, __ATOMIC_RELAXED );
-    if (ret) __atomic_add_fetch( &wine_nx_gl_successful_swaps, 1, __ATOMIC_RELAXED );
+    if (ret)
+    {
+        extern void wine_nx_perf_frame( void ) __attribute__((weak)); /* the runtime's per-second frames */
+        __atomic_add_fetch( &wine_nx_gl_successful_swaps, 1, __ATOMIC_RELAXED );
+        if (wine_nx_perf_frame) wine_nx_perf_frame();
+    }
     return ret;
 }
 

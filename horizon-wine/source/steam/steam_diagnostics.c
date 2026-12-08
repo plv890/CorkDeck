@@ -209,7 +209,9 @@ unsigned int steam_download_diagnostic(const char *root,
       "requests=%u connections=%u parallelism=%u peak_requests=%u "
       "decode_ms=%llu write_ms=%llu "
       "sync_ms=%llu first_byte_ms=%llu body_ms=%llu verify_ms=%llu "
-      "resume_ms=%llu writer_wait_ms=%llu cleanup_errno=%u batch_files=%u batch_peak_files=%u integrity_detail=%u chunk_format=%u integrity_retries=%u depot_id=%u\n",
+      "resume_ms=%llu writer_wait_ms=%llu cleanup_errno=%u batch_files=%u batch_peak_files=%u integrity_detail=%u chunk_format=%u integrity_retries=%u depot_id=%u "
+      "network_gap_ms=%llu prepare_ms=%llu stalls=%u host_moves=%u "
+      "tls_connects=%u tls_errors=%u waited=%u network_cpu_ms=%llu\n",
       v->app_id, (unsigned int)v->state, v->error, v->http_status, v->transport,
       v->failed_stage, (unsigned long long)v->downloaded,
       (unsigned long long)v->total, (unsigned long long)v->network_bytes,
@@ -219,7 +221,10 @@ unsigned int steam_download_diagnostic(const char *root,
       (unsigned long long)v->write_ms, (unsigned long long)v->sync_ms,
       (unsigned long long)v->first_byte_ms, (unsigned long long)v->body_ms,
       (unsigned long long)v->verify_ms, (unsigned long long)v->resume_ms,
-      (unsigned long long)v->writer_wait_ms, v->cleanup_errno, v->batch_files, v->batch_peak_files, v->integrity_detail,v->chunk_format,v->integrity_retries,v->depot_id);
+      (unsigned long long)v->writer_wait_ms, v->cleanup_errno, v->batch_files, v->batch_peak_files, v->integrity_detail,v->chunk_format,v->integrity_retries,v->depot_id,
+      (unsigned long long)v->network_gap_ms, (unsigned long long)v->prepare_ms,
+      v->stalls, v->host_moves, v->tls_connects, v->tls_errors, v->waited,
+      (unsigned long long)v->network_cpu_ms);
   closed = fclose(f);
   if (written < 0 || closed)
     return errno ? errno : EIO;

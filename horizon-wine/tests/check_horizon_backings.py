@@ -56,7 +56,11 @@ b = s.index('void horizon_memory_pool_stats(', a)
 # Defined elsewhere in horizon.c, used by the slice.
 fixture += 'static pthread_mutex_t mapping_mutex = PTHREAD_MUTEX_INITIALIZER;\n'
 fixture += 'static struct horizon_page_pool section_pages;\n'
+fixture += 'static pthread_mutex_t section_pages_mutex = PTHREAD_MUTEX_INITIALIZER;\n'
 fixture += s[a:b]
+fixture += re.search(r'^struct horizon_file_source\n\{.*?^\};', s, re.M | re.S).group(0) + '\n'
+for name in ['static void file_source_release(', 'static void free_mapping(']:
+    fixture += function(name)
 fixture += function('static int compare_mapping(')
 fixture += re.search(r'^static struct rb_tree mappings = .*?;', s, re.M).group(0) + '\n'
 for name in ['static void list_add_mapping(', 'static void list_remove_mapping(',
@@ -119,7 +123,7 @@ int main(void)
     assert(!((uintptr_t)b->heap_addr % HORIZON_POOL_ARENA) && backing_pages.blocks == 1);
     destroy_backing(b);
     /* No alias source shares a kernel memory block with anything else. */
-    for (i=0; i<HORIZON_POOL_ARENAS; i++) if (backing_pages.arenas[i].memory)
+    for (i=0; i<backing_pages.capacity; i++) if (backing_pages.arenas[i].memory)
         assert(!((uintptr_t)backing_pages.arenas[i].memory % HORIZON_POOL_ARENA));
 
     /* The kernel leaves the source of an alias unmapped, so a backing freed
@@ -153,11 +157,11 @@ int main(void)
     assert(!strcmp(line, "[EXC] alias=none"));
     assert(horizon_pages_free(&backing_pages, original, 2*page));  /* the run leaks these */
 
-    for (i=0; i<HORIZON_POOL_ARENAS; i++) if (backing_pages.arenas[i].memory)
+    for (i=0; i<backing_pages.capacity; i++) if (backing_pages.arenas[i].memory)
     {
         assert(backing_pages.arenas[i].free_pages == HORIZON_POOL_PAGES);
-        free(backing_pages.arenas[i].memory);
     }
+    horizon_pages_trim(&backing_pages);
     puts("Backing integration: failed unmaps, split views, last-reference release, zero fill, "
          "writeback, own blocks and live alias sources passed");
     return 0;
