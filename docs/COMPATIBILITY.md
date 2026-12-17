@@ -8,18 +8,21 @@ These results describe the furthest point observed in each recorded check.
 | Fallout 3 | Launcher and main menu reached | Final 0.2; gameplay not checked. Use Fallout3Launcher.exe; its PLAY button needs the cursor |
 | Catlateral Damage | Main menu reached | Earlier development builds |
 | Dishonored | Intro and main menu reached, about 24 FPS in the menu | Final 0.2; gameplay not checked. Crashes observed in earlier builds with TSO disabled |
-| Assassin's Creed (Steam) | Starts through its Steam-wrapped launcher; intro video reached | 0.3e; menu and gameplay not checked |
-| Library and Steam uninstalled tab | Opened successfully | Final 0.2 |
+| Assassin's Creed (Steam, x86) | Runs on DX9 and DX10 (44–49 FPS in DX9 with 0 GPU errors on 0.5b NVK GPFIFO fix); verified on Atmosphère 1.12.3 with software cursor overlay | 0.5b; extended gameplay still being tested |
+| Mirror's Edge (Steam, x86) | Tutorial runs at ~32 FPS avg / 49 FPS max on 0.5b after Steam `SocketThread` CPU fix (down from 84% CPU burn to <0.5%) | 0.5b; first campaign level loading stall still under investigation |
+| Dishonored (Steam, x86) | Intro, main menu, and gameplay area reached smoothly with DXVK GPL enabled and reduced memory footprint | 0.5a / 0.5b |
+| Library and Steam uninstalled tab | Opened successfully | Verified through 0.5b |
 
 Full playthroughs were outside the scope of these checks.
 
-## Open compatibility issues in 0.5
+## Open compatibility issues (as of 0.5b)
 
-| Steam title | Observed result on Nintendo Switch |
+| Title / Engine | Observed result on Nintendo Switch |
 | --- | --- |
-| Mirror's Edge (x86) | The tutorial runs. Loading the first campaign level can stall. |
-| Left 4 Dead (x86) | The Valve client starts and the game passes the earlier Steam startup error. Loading can stall. Other Valve titles need individual checks. |
-| Dead Island Riptide Definitive Edition (x64) | The Valve client starts and the game reaches graphics initialization. The game can exit after allocation failures on a standard-memory Switch. |
+| Mirror's Edge (x86) | Tutorial runs smoothly (~32 FPS avg on 0.5b). Loading the first campaign level can still stall. |
+| Left 4 Dead (x86) | The Valve client starts and the game passes the earlier Steam startup error. Loading can stall. |
+| Dead Island Riptide Definitive Edition (x64) | The Valve client starts and the game reaches graphics initialization. Can exit after memory allocation failures on a standard 4 GiB Switch. |
+| Unity 6 IL2CPP games (x64, Issue #9) | Under investigation: hangs on a black screen after `GameAssembly.dll` loads. Awaiting `[STALL]` thread stacks. |
 
 ## Other launch limits
 
@@ -46,6 +49,6 @@ Game ownership and signature checks remain in effect.
 - Since 0.3b a Steam game is installed from the file sets the account is licensed for, and files of 4 GiB and more are written as multi-part files. The first was checked on a console; no game with a file that large has been installed on one yet.
 - Automatic CorkDeck updates are unavailable.
 
-Recorded host checks for 0.3: 108 passed, 1 skipped, none failed. The skipped check needs a native AArch64 machine with FEX's core built for it; the fixtures that run ARM64 code were run under an emulator, without sanitizers. (0.2 recorded 80 passed and 26 failed; those failures were stale fixtures and missing sources on the test host, and are repaired in 0.3.)
+Recorded host checks for 0.5b: **110 passed, 1 skipped (`check_fex_cpu_features.py`, requires native AArch64 Linux), 0 failed**.
 
-0.3 was installed from its package on an empty `switch/wine`: First set-up, the Windows components download, a reboot through the CorkDeck boot entry, Steam sign-in by QR code and the installation of a game from Steam were gone through on a console.
+0.5b was verified on a Nintendo Switch running Atmosphère 1.12.3 + Horizon OC 2.6.2 (boot patches recognized, 32-bit x86 game launch, Vulkan/DXVK software mouse cursor overlay, 0 NVK `0xd5c` / `DEVICE_LOST` errors, and Steam `SocketThread` CPU fix).

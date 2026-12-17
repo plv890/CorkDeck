@@ -17,7 +17,15 @@ CorkDeck is experimental. Some games run, many do not yet, and performance depen
 
 ## CorkDeck 0.5b
 
-CorkDeck 0.5b builds on 0.5 with on-demand backing for large anonymous `SEC_RESERVE` reservations (Issue #6), significant general memory and shader RAM cache optimizations, XInput controller vibration (Switch HD Rumble) with global and per-title settings, and upstream Autorun audio, runtime, and Box64 fixes. See the [0.5b release notes](docs/RELEASE-0.5b.md) for the changes and [known limits](docs/COMPATIBILITY.md) for title-specific results.
+CorkDeck 0.5b is the latest release. Key highlights across the 0.5–0.5b series:
+
+- **Atmosphère 1.12.3 & Horizon-OC 2.6.2 boot patches** (Issue #5) — updated `mesosphere.bin` and loader KIPs for HOS 23.6.0.
+- **Software mouse cursor over OpenGL and Vulkan/DXVK** (Issue #8) — direct OpenGL and DXVK swapchains now draw CorkDeck's mouse arrow over the frame, with a new **Input → Mouse cursor** setting (`Automatic / Always show / Always hide`).
+- **GPU & Steam stability** — NVK GPFIFO submission chunking eliminates `0xd5c` / `VK_ERROR_DEVICE_LOST` hangs; Steam `SocketThread` ~84% CPU busy-spin fixed; on-demand backing for 4.5 GiB+ anonymous `SEC_RESERVE` reservations (Issue #6); fresh-install `cacert.pem` directory fix (Issue #7).
+- **Input & per-title compatibility** — Switch **HD Rumble** (XInput vibration), **Input → Gamepad mode** (`Standard Xbox 360 / XInput only / Legacy DirectInput`), and **Graphics → DirectX 10** toggle.
+- **Signed Steam client runtime** — optional Valve client startup for owned x86 and x64 Steam titles that verify Valve's signature.
+
+See the [0.5b release notes](docs/RELEASE-0.5b.md) for full details and [Compatibility](docs/COMPATIBILITY.md) for verified results and known limits.
 
 ## Screenshots
 
@@ -100,7 +108,7 @@ CorkDeck keeps Autorun's runtime, the part that actually executes Windows code, 
 
 **Removed:** the application no longer updates itself over the network. A new version is installed by replacing one file.
 
-CorkDeck is not a drop-in replacement: both projects use the `switch/wine` folder, so install one or the other. See [FORK.md](FORK.md) for the fork point and [docs/RELEASE-0.3.md](docs/RELEASE-0.3.md) for the 0.3 changes (the quick updates: [0.3b](docs/RELEASE-0.3b.md), [0.3c](docs/RELEASE-0.3c.md), [0.3e](docs/RELEASE-0.3e.md); 0.2: [RELEASE-0.2](docs/RELEASE-0.2.md)).
+CorkDeck is not a drop-in replacement: both projects use the `switch/wine` folder, so install one or the other. See [FORK.md](FORK.md) for the fork point and the release notes for [0.5b](docs/RELEASE-0.5b.md), [0.5a](docs/RELEASE-0.5a.md), [0.5](docs/RELEASE-0.5.md), [0.3](docs/RELEASE-0.3.md) ([0.3b](docs/RELEASE-0.3b.md), [0.3c](docs/RELEASE-0.3c.md), [0.3e](docs/RELEASE-0.3e.md)), and [0.2](docs/RELEASE-0.2.md).
 
 If something is broken in CorkDeck, please report it [here](https://github.com/plv890/CorkDeck/issues) and not to the Autorun project. They did not write the parts CorkDeck changed.
 
@@ -110,7 +118,7 @@ If something is broken in CorkDeck, please report it [here](https://github.com/p
 No. CorkDeck does not install another operating system and does not need Linux or Android on the console. It is a homebrew application for the Switch's own system software. The interface borrows the idea of the Steam Deck's game mode, and the resemblance ends there.
 
 **Is this the real Steam client?**
-No. CorkDeck has its own small Steam client that signs in to your account, lists the games you own and downloads them. Friends, achievements, Steam Cloud, the overlay and online multiplayer are not provided.
+CorkDeck has its own lightweight Steam client for signing in, browsing your library, and downloading games. Since 0.5, for owned games whose Steam protection requires Valve's signed client library, CorkDeck can also start Valve's own Steam client engine inside the session (configurable per game). Friends, achievements, Steam Cloud, the overlay, and online multiplayer are not provided.
 
 **Which games work?**
 There is no compatibility list yet, only a short set of [recorded results](docs/COMPATIBILITY.md). Older Direct3D 9 to 11 games are the realistic target. The Switch has a 2015 mobile chip and runs x86 code through a translator, so set expectations accordingly.
