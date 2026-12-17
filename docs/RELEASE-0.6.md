@@ -13,7 +13,7 @@ CorkDeck now checks this repository for a newer stable release in the background
 
 ## Controls (from the issues)
 
-Thanks to @ilusionf4 for the suggestions in [#11](https://github.com/plv890/CorkDeck/issues/11). Set these under **Settings → Controls**, for all games or for one game:
+Requested in [#11](https://github.com/plv890/CorkDeck/issues/11). Set these under **Settings → Controls**, for all games or for one game:
 
 - **Button layout (ABXY)** can match Xbox positions, match the Nintendo labels, or swap only A and B. CorkDeck's own menus keep the Nintendo layout.
 - **Mouse sensitivity** sets how fast the stick moves the mouse, from 25% to 300% in steps of 25. Try 50% for finer control in menus; the default is 100%. Touch input and games with native analog gamepad support are not affected.
@@ -39,10 +39,6 @@ Graphics and translator settings now have general defaults that every game follo
 ## Cleanup
 
 I removed old screens and duplicated code paths that could no longer be reached, among them the old Steam library page and the old screen header. Download errors are now explained in plain words on the Downloads page.
-
-## Credits
-
-The credits screen in the app and [CREDITS.md](https://github.com/plv890/CorkDeck/blob/v0.6/CREDITS.md) now list what CorkDeck is built from today, including the newer Steam, network and update components. They say plainly that AI coding agents wrote code under my direction. The app shows CorkDeck's own logo. CorkDeck began as a fork of Autorun and has grown into a project of its own: its own interface, a Steam client that launches Steam games, its own libraries, loader changes and performance work. Autorun is thanked at the end, in its own section, for the inspiration and the base. Its Wine port is still the foundation.
 
 ## Installing 0.6
 
