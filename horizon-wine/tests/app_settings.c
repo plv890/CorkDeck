@@ -140,9 +140,12 @@ static void written_reads_back( void )
 
         kv.text[0] = 0;
         /* The default of a setting only the program can give leaves no line. */
-        assert( app_settings_set_profile( &kv, APP_SET_VSYNC, 1, NULL ) && launcher_kv_empty( &kv ) );
-        assert( app_settings_set_profile( &kv, APP_SET_VSYNC, 0, NULL ) && !strcmp( kv.text, "vsync=0\n" ) );
-        assert( app_settings_set_profile( &kv, APP_SET_VSYNC, -1, NULL ) && launcher_kv_empty( &kv ) );
+        assert( app_settings_set_profile( &kv, APP_SET_RENDERER, 1, NULL ) && launcher_kv_empty( &kv ) );
+        assert( app_settings_set_profile( &kv, APP_SET_RENDERER, 0, NULL ) && !strcmp( kv.text, "d3d=wine\n" ) );
+        assert( app_settings_set_profile( &kv, APP_SET_RENDERER, -1, NULL ) && launcher_kv_empty( &kv ) );
+        /* FEX, the default, has a word of its own now that the general settings can choose Box64. */
+        assert( app_settings_set_profile( &kv, APP_SET_TRANSLATOR, 1, NULL ) && !strcmp( kv.text, "cpu=fex\n" ) );
+        assert( app_settings_set_profile( &kv, APP_SET_TRANSLATOR, -1, NULL ) && launcher_kv_empty( &kv ) );
         /* One a general setting can give too is written either way, to say "this program differs". */
         assert( app_settings_set_profile( &kv, APP_SET_VERBOSE, 0, NULL ) && !strcmp( kv.text, "verbose=0\n" ) );
         assert( !app_settings_set_profile( &kv, APP_SET_LANGUAGE, 1, NULL ) );
@@ -278,6 +281,19 @@ static void layers( void )
     app_settings_resolve( &s, NULL, &kv, &limits, NULL, NULL );
     assert( app_settings_get( &s, APP_SET_OWN_CONTROLS ) == 0 );
 
+    global.count = 0;
+    app_settings_resolve( &s, &global, NULL, NULL, NULL, NULL );
+    assert( app_settings_get( &s, APP_SET_MOUSE_SENSITIVITY ) == 3 );
+    assert( app_settings_set_global( &global, APP_SET_MOUSE_SENSITIVITY, 11 ) );
+    assert( app_settings_set_global( &global, APP_SET_BUTTON_LAYOUT, 1 ) );
+    kv.size = (size_t)snprintf( kv.text, sizeof(kv.text), "mouse-sensitivity=50\nbutton-layout=swap-ab\n" );
+    app_settings_resolve( &s, &global, &kv, &limits, NULL, NULL );
+    assert( app_settings_get( &s, APP_SET_MOUSE_SENSITIVITY ) == 1 );
+    assert( app_settings_get( &s, APP_SET_BUTTON_LAYOUT ) == 2 );
+    app_settings_resolve( &s, &global, NULL, &limits, NULL, NULL );
+    assert( app_settings_get( &s, APP_SET_MOUSE_SENSITIVITY ) == 11 );
+    assert( app_settings_get( &s, APP_SET_BUTTON_LAYOUT ) == 1 );
+
     /* The general settings file takes what the model writes, and gives it back. */
     global.count = 0;
     assert( app_settings_set_global( &global, APP_SET_WINDOWS, 1 ) && !wine_nx_config_bool( &global, "windows-through-opengl", 1 ) );
@@ -286,6 +302,33 @@ static void layers( void )
     assert( !app_settings_set_global( &global, APP_SET_RENDERER, 0 ) );
     app_settings_resolve( &s, &global, NULL, NULL, NULL, NULL );
     assert( app_settings_get( &s, APP_SET_WINDOWS ) == 1 && app_settings_get( &s, APP_SET_VERBOSE ) == 1 );
+
+    /* Graphics and the translator have general values a program's file only
+     * overrides; filled in, the old reader runs the program by them. */
+    {
+        struct launcher_settings old;
+
+        global.count = 0;
+        assert( app_settings_set_global( &global, APP_SET_TRANSLATOR, 0 ) );
+        assert( app_settings_set_global( &global, APP_SET_FRAME_LIMIT, 4 ) );
+        assert( app_settings_set_global( &global, APP_SET_SYNC, 1 ) );
+        assert( app_settings_set_global( &global, APP_SET_VSYNC, 0 ) );
+        assert( app_settings_set_global( &global, APP_SET_UPSCALING, 0 ) );
+        kv.size = (size_t)snprintf( kv.text, sizeof(kv.text), "cpu=fex\nvsync=1\n" );
+        app_settings_resolve( &s, &global, &kv, NULL, NULL, NULL );
+        assert( app_settings_get( &s, APP_SET_TRANSLATOR ) == 1 && s.values[APP_SET_TRANSLATOR].source == APP_LAYER_PROFILE );
+        assert( app_settings_get( &s, APP_SET_FRAME_LIMIT ) == 4 && s.values[APP_SET_FRAME_LIMIT].source == APP_LAYER_GLOBAL );
+        app_settings_fill_profile( &kv, &global );
+        launcher_settings_read( &kv, &old );
+        assert( old.fex && old.vsync && old.frame_limit == 4 && old.fast_sync && old.upscaling == 0 );
+        kv.size = 0;
+        kv.text[0] = 0;
+        app_settings_fill_profile( &kv, &global );
+        launcher_settings_read( &kv, &old );
+        assert( !old.fex && !old.vsync && old.frame_limit == 4 && old.fast_sync );
+        /* A setting the general file does not hold leaves the program's default. */
+        assert( !strstr( kv.text, "lsfg" ) && !strstr( kv.text, "d3d" ) );
+    }
 }
 
 /* Every setting can be shown: a name, a purpose and labels in both languages. */
@@ -308,9 +351,11 @@ static void table( void )
             for (choice = 0; choice < def->choice_count; choice++)
                 assert( def->choices[choice].label[language] && def->choices[choice].label[language][0] );
         }
-        /* A choice that can be written to the general settings has a word to write. */
+        /* A choice that can be written to the general settings has a word to write:
+         * one a program's file leaves out is written by its other spelling. */
         if (def->global_key && def->type == APP_TYPE_CHOICE && !def->global_inverted)
-            for (choice = 0; choice < def->choice_count; choice++) assert( def->choices[choice].value );
+            for (choice = 0; choice < def->choice_count; choice++)
+                assert( def->choices[choice].value || def->choices[choice].alias );
     }
 }
 

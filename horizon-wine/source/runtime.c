@@ -771,6 +771,25 @@ static int parse_cursor_mode( const char *val )
     return 0;
 }
 
+extern int wine_nx_xinput_button_layout;
+static double mouse_scale = 1.0;
+
+static double parse_mouse_scale( const char *value )
+{
+    char *end;
+    long percent = strtol( value, &end, 10 );
+    if (*end || percent < 25 || percent > 300) return 1.0;
+    return percent / 100.0;
+}
+
+static int parse_button_layout( const char *val )
+{
+    if (!val || !val[0]) return 0;
+    if (strcmp( val, "1" ) == 0 || strcasecmp( val, "nintendo" ) == 0 || strcasecmp( val, "abxy" ) == 0) return 1;
+    if (strcmp( val, "2" ) == 0 || strcasecmp( val, "swap-ab" ) == 0 || strcasecmp( val, "ab" ) == 0) return 2;
+    return 0;
+}
+
 static int cursor_effective_visible( int game_visible )
 {
     if (wine_nx_cursor_mode == 1) return 1;
@@ -1410,8 +1429,8 @@ int wine_nx_pointer_poll( int *x, int *y, unsigned int *buttons )
     {
         wine_nx_touch_held = wine_nx_touch_dx = wine_nx_touch_dy = 0;
         if (wine_nx_device_mode[WINE_NX_DEVICE_RIGHT] == WINE_NX_POINTS)
-            moved = gamepad ? 0 : pointer_cursor_step( &wine_nx_pointer, stick.x, stick.y,
-                                                       armTicksToNs( now - wine_nx_pointer_tick ) );
+            moved = gamepad ? 0 : pointer_cursor_scaled_step( &wine_nx_pointer, stick.x, stick.y,
+                                                       armTicksToNs( now - wine_nx_pointer_tick ), mouse_scale );
     }
     /* The left stick points as well when it is set to, so a game played with
      * the mouse alone has both of them for it. */
@@ -1419,8 +1438,8 @@ int wine_nx_pointer_poll( int *x, int *y, unsigned int *buttons )
     {
         HidAnalogStickState left = padGetStickPos( &wine_nx_pad, 0 );
 
-        moved |= pointer_cursor_step( &wine_nx_pointer, left.x, left.y,
-                                      armTicksToNs( now - wine_nx_pointer_tick ) );
+        moved |= pointer_cursor_scaled_step( &wine_nx_pointer, left.x, left.y,
+                                      armTicksToNs( now - wine_nx_pointer_tick ), mouse_scale );
     }
     /* And the d-pad, which has no tilt to speak of: a direction held is the
      * stick pushed the whole way. */
@@ -5298,6 +5317,10 @@ int main( int argc, char **argv )
                 wine_nx_dinput_gamepad_mode = parse_dinput_gamepad_mode( dmode );
             else
                 wine_nx_dinput_gamepad_mode = wine_nx_config_bool( &runtime_config, "dinput-gamepad", 1 ) ? 1 : 0;
+            if (wine_nx_config_string_value( &runtime_config, "mouse-sensitivity", dmode, sizeof(dmode) ))
+                mouse_scale = parse_mouse_scale( dmode );
+            if (wine_nx_config_string_value( &runtime_config, "button-layout", dmode, sizeof(dmode) ))
+                wine_nx_xinput_button_layout = parse_button_layout( dmode );
             if (wine_nx_config_string_value( &runtime_config, "mouse-cursor", dmode, sizeof(dmode) ))
                 wine_nx_cursor_mode = parse_cursor_mode( dmode );
         }
@@ -5432,6 +5455,8 @@ int main( int argc, char **argv )
         /* Before anything in the launcher opens an HTTPS connection. */
         if (!corkdeck_ca_install( CORKDECK_CA_BUNDLE ))
             log_line( "[NET] the certificate list could not be written; HTTPS will fail" );
+        options.check_updates = !strcasecmp( own_nro, RUNTIME_DIR "/wine-nx-runtime.nro" ) ||
+                                !strcasecmp( own_nro, "/switch/wine/wine-nx-runtime.nro" );
         chosen = wine_nx_launcher_run( &options, target, sizeof(target) );
         lan_log_network_pause();
         wine_nx_runtime_network_fast( 0 );
@@ -5450,6 +5475,13 @@ int main( int argc, char **argv )
          * settings model, app/app_settings.h); what the runtime keeps of them
          * is read back from the file it left. */
         wine_nx_config_load( &runtime_config, CONFIG_FILE );
+        {
+            char value[64];
+            mouse_scale = wine_nx_config_string_value( &runtime_config, "mouse-sensitivity", value, sizeof(value) )
+                          ? parse_mouse_scale( value ) : 1.0;
+            wine_nx_xinput_button_layout = wine_nx_config_string_value( &runtime_config, "button-layout", value, sizeof(value) )
+                                          ? parse_button_layout( value ) : 0;
+        }
         runtime_reopen_launcher = wine_nx_config_bool( &runtime_config, "reopen-the-launcher-on-exit", 1 );
         runtime_dxvk_on_add = wine_nx_config_bool( &runtime_config, "dxvk-for-new-games", 1 );
         wine_nx_swkbd_auto_enabled = wine_nx_config_bool( &runtime_config, "keyboard-on-text-focus", 1 );
@@ -5457,6 +5489,7 @@ int main( int argc, char **argv )
         if (!chosen)
         {
             log_line( "[LAUNCHER] closed without starting a program" );
+            if (options.update_restart) launcher_schedule_restart();
             if (options.reboot_requested)
             {
                 Result rc = bpcInitialize();
@@ -5518,9 +5551,18 @@ int main( int argc, char **argv )
                     wine_nx_directx10_enabled = strcmp( vbuf, "0" ) != 0 && strcasecmp( vbuf, "off" ) != 0;
                 if (launcher_kv_get( &kv, "dinput-gamepad", vbuf, sizeof(vbuf) ))
                     wine_nx_dinput_gamepad_mode = parse_dinput_gamepad_mode( vbuf );
+                if (launcher_kv_get( &kv, "mouse-sensitivity", vbuf, sizeof(vbuf) ))
+                    mouse_scale = parse_mouse_scale( vbuf );
+                if (launcher_kv_get( &kv, "button-layout", vbuf, sizeof(vbuf) ))
+                {
+                    wine_nx_xinput_button_layout = parse_button_layout( vbuf );
+                }
                 if (launcher_kv_get( &kv, "mouse-cursor", vbuf, sizeof(vbuf) ))
                     wine_nx_cursor_mode = parse_cursor_mode( vbuf );
             }
+            /* What the program's file leaves out follows the general settings:
+             * runtime_profile_kv above keeps the file as it is, for the report. */
+            app_settings_fill_profile( &kv, &runtime_config );
             launcher_settings_read( &kv, &settings );
             horizon_fast_sync_enabled = settings.fast_sync;
 #ifdef WINE_NX_FEX

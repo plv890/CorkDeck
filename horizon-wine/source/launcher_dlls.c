@@ -293,10 +293,7 @@ static void draw_progress( struct launcher_dlls *d, const char *title )
         ui_fill( ui, 0, 0, ui->width, ui->height, (SDL_Color){ 4, 7, 11, 205 } );
     }
     else ui_background( ui );
-    ui_rounded( ui, x + 6, y + 10, w, h, 22, (SDL_Color){ 0, 0, 0, 120 } );
-    ui_rounded( ui, x, y, w, h, 22, (SDL_Color){ 24, 33, 44, 250 } );
-    ui_rounded_texture( ui, ui_sheen( ui ), NULL, (SDL_Rect){ x, y, w, h / 3 }, 22, (SDL_Color){ 255, 255, 255, 14 } );
-    ui_outline( ui, x, y, w, h, 22, 2, (SDL_Color){ 58, 76, 98, 255 } );
+    ui_sheet( ui, x, y, w, h );
     ui_text_fit( ui, ui->normal, x + margin, y + 30, w - 2 * margin, title, ui->value, 0 );
     ui_text_fit( ui, ui->small, x + margin, y + 78, w - 2 * margin, what[0] ? what : "Please wait...", ui->text, 0 );
     ui_rounded( ui, track_x, track_y, track_w, track_h, track_h / 2, (SDL_Color){ 55, 62, 70, 255 } );
@@ -443,6 +440,8 @@ void launcher_dlls_open( struct launcher_dlls *d )
         }
         if (m->commit[0]) snprintf( context, sizeof(context), "Wine %s, %.8s", m->wine, m->commit );
         else context[0] = 0;
+        rows[0].section = "Actions";
+        if (count > 3) rows[3].section = "Components";
         action = ui_list_run( ui, &list, "Windows DLLs", context[0] ? context : NULL, rows, count, 0 );
         if (action == UI_ACTION_BACK || action == UI_ACTION_QUIT) return;
         if (action != UI_ACTION_CHOOSE) continue;

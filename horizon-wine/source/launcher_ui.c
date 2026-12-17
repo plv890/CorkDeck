@@ -19,7 +19,7 @@
 #define REPEAT_MS        85
 #define STICK_PRESS      18000
 #define STICK_RELEASE    8000
-#define LIST_TOP         124
+#define LIST_TOP         94
 #define ROW_HEIGHT       58
 /* What a row keeps between its outline and its text. */
 #define ROW_PADDING      20
@@ -29,7 +29,7 @@
 #define UI_FOCUS_LIT     (SDL_Color){ 150, 214, 255, 255 }
 /* The corner of every card, row, button and dialog. A shape as round as it is
  * tall -- a track, a disc, a pill -- is left as it was asked for. */
-#define UI_CORNER        6
+#define UI_CORNER        3
 
 static int ui_corner( int w, int h, int radius )
 {
@@ -254,41 +254,6 @@ void ui_rounded( struct ui *ui, int x, int y, int w, int h, int radius, SDL_Colo
     fill_arc( ui, x + radius, y + h - radius, radius, 0.5 * M_PI, M_PI, color );
 }
 
-void ui_panel( struct ui *ui, int x, int y, int w, int h )
-{
-    ui_fill( ui, x, y, w, h, ui->panel );
-    ui_border( ui, x, y, w, h, 1, (SDL_Color){ 255, 255, 255, ui_animated( ui ) ? 28 : 16 } );
-}
-
-/* A white disc fading out from its centre, tinted and stretched for glows, light and bubbles. */
-static SDL_Texture *make_glow( struct ui *ui )
-{
-    SDL_Surface *surface = SDL_CreateRGBSurfaceWithFormat( 0, 256, 256, 32, SDL_PIXELFORMAT_RGBA32 );
-    SDL_Texture *texture = NULL;
-    int x, y;
-
-    if (!surface) return NULL;
-    SDL_LockSurface( surface );
-    for (y = 0; y < 256; y++)
-    {
-        Uint8 *row = (Uint8 *)surface->pixels + y * surface->pitch;
-
-        for (x = 0; x < 256; x++)
-        {
-            float dx = (x - 127.5f) / 128, dy = (y - 127.5f) / 128, d = sqrt( dx * dx + dy * dy );
-            float strength = d >= 1 ? 0 : 1 - d;
-
-            row[x * 4] = row[x * 4 + 1] = row[x * 4 + 2] = 255;
-            row[x * 4 + 3] = 255 * strength * strength;
-        }
-    }
-    SDL_UnlockSurface( surface );
-    if ((texture = SDL_CreateTextureFromSurface( ui->renderer, surface )))
-        SDL_SetTextureBlendMode( texture, SDL_BLENDMODE_BLEND );
-    SDL_FreeSurface( surface );
-    return texture;
-}
-
 /* A controller button: a light disc (or pill for L and R) with a dark label, as
  * GameHub draws them, three times larger than shown so its edge stays smooth. */
 static SDL_Texture *make_glyph( struct ui *ui, const char *label, int pill )
@@ -366,14 +331,14 @@ int ui_init( struct ui *ui, const void *font_data, size_t font_size, int animati
     /* CorkDeck's palette (docs/reference/corkdeck-shell-reference.html): a deep
      * blue-grey ground, raised panels a step lighter, blue for what has the
      * focus and green for what is ready. */
-    ui->background = (SDL_Color){ 14, 20, 27, 255 };
+    ui->background = UI_CANVAS;
     ui->text = (SDL_Color){ 232, 238, 245, 255 };
-    ui->dim = (SDL_Color){ 143, 160, 179, 255 };
+    ui->dim = (SDL_Color){ 169, 179, 193, 255 };
     ui->value = (SDL_Color){ 255, 255, 255, 255 };
-    ui->selection = (SDL_Color){ 26, 159, 255, 255 };
-    ui->panel = (SDL_Color){ 19, 27, 37, 242 };
-    ui->card = (SDL_Color){ 24, 33, 44, 245 };
-    ui->focus = (SDL_Color){ 33, 44, 58, 252 };
+    ui->selection = UI_ACCENT;
+    ui->panel = UI_RAIL;
+    ui->card = UI_TILE;
+    ui->focus = UI_HOVER;
     ui->success = (SDL_Color){ 92, 194, 74, 255 };
     ui->danger = (SDL_Color){ 229, 87, 79, 255 };
 
@@ -419,7 +384,6 @@ int ui_init( struct ui *ui, const void *font_data, size_t font_size, int animati
     ui_step( "fonts" );
     if (!(ui->small = open_font( font_data, font_size, 19 )) || !(ui->normal = open_font( font_data, font_size, 24 )) ||
         !(ui->large = open_font( font_data, font_size, 34 ))) goto fail;
-    ui->glow = make_glow( ui );
     for (i = 0; i < GLYPH_COUNT; i++) ui->glyphs[i] = make_glyph( ui, glyphs[i].label, glyphs[i].pill );
     ui_step( "controllers" );
     for (i = 0; i < SDL_NumJoysticks() && !ui->controller; i++)
@@ -442,8 +406,6 @@ void ui_quit( struct ui *ui )
         if (ui->cache[i].texture) SDL_DestroyTexture( ui->cache[i].texture );
     for (i = 0; i < GLYPH_COUNT; i++)
         if (ui->glyphs[i]) SDL_DestroyTexture( ui->glyphs[i] );
-    if (ui->glow) SDL_DestroyTexture( ui->glow );
-    if (ui->sheen) SDL_DestroyTexture( ui->sheen );
     if (ui->screen) SDL_DestroyTexture( ui->screen );
     if (ui->snapshot) SDL_DestroyTexture( ui->snapshot );
     if (ui->small) TTF_CloseFont( ui->small );
@@ -472,7 +434,8 @@ void ui_background( struct ui *ui )
     SDL_RenderSetClipRect( ui->renderer, NULL );
     SDL_SetRenderDrawColor( ui->renderer, ui->background.r, ui->background.g, ui->background.b, 255 );
     SDL_RenderClear( ui->renderer );
-    ui_gradient( ui, 0, 0, ui->width, 300, (SDL_Color){ 27, 42, 61, 150 }, (SDL_Color){ 14, 20, 27, 0 }, 0 );
+    ui_fill( ui, 0, 0, ui->width, 64, UI_BAR );
+    ui_fill( ui, 0, ui->height - 58, ui->width, 58, UI_BAR );
 }
 
 void ui_gradient( struct ui *ui, int x, int y, int w, int h, SDL_Color from, SDL_Color to, int horizontal )
@@ -524,26 +487,17 @@ void ui_rounded_texture( struct ui *ui, SDL_Texture *texture, const SDL_Rect *sr
     SDL_RenderSetClipRect( ui->renderer, clipped ? &clip : NULL );
 }
 
-SDL_Texture *ui_sheen( struct ui *ui )
+void ui_sheet( struct ui *ui, int x, int y, int w, int h )
 {
-    SDL_Surface *surface;
-    int y;
+    ui_fill( ui, x + 4, y + 10, w, h, (SDL_Color){ 0, 0, 0, 92 } );
+    ui_fill( ui, x, y, w, h, UI_RAIL );
+    ui_fill( ui, x, y, w, 2, UI_HOVER );
+}
 
-    if (ui->sheen) return ui->sheen;
-    if (!(surface = SDL_CreateRGBSurfaceWithFormat( 0, 1, 256, 32, SDL_PIXELFORMAT_RGBA32 ))) return NULL;
-    SDL_LockSurface( surface );
-    for (y = 0; y < 256; y++)
-    {
-        Uint8 *row = (Uint8 *)surface->pixels + y * surface->pitch;
-
-        row[0] = row[1] = row[2] = 255;
-        row[3] = 255 - y;
-    }
-    SDL_UnlockSurface( surface );
-    if ((ui->sheen = SDL_CreateTextureFromSurface( ui->renderer, surface )))
-        SDL_SetTextureBlendMode( ui->sheen, SDL_BLENDMODE_BLEND );
-    SDL_FreeSurface( surface );
-    return ui->sheen;
+void ui_toggle( struct ui *ui, int x, int y, int on )
+{
+    ui_rounded( ui, x, y, 50, 26, 13, on ? UI_ACCENT : (SDL_Color){ 89, 98, 112, 255 } );
+    ui_fill_circle( ui, x + (on ? 37 : 13), y + 13, 12, ui->value );
 }
 
 SDL_Texture *ui_svg_texture( struct ui *ui, const char *d, float view_x, float view_y, float view_w, float view_h,
@@ -654,33 +608,6 @@ void ui_text( struct ui *ui, TTF_Font *font, int x, int y, const char *text, SDL
         }
         SDL_FreeSurface( surface );
     }
-}
-
-void ui_text_opening( struct ui *ui, TTF_Font *font, int x, int y, const char *text, SDL_Color color, float open )
-{
-    text = ui_translate( ui, text );
-    struct ui_text_entry *entry;
-    SDL_Rect clip, dst, previous;
-    SDL_bool clipped;
-
-    if (open <= 0.01f || !text[0]) return;
-    if (open >= 0.99f || !(entry = text_entry( ui, font, text, color, 0 )))
-    {
-        if (open >= 0.99f) ui_text( ui, font, x, y, text, color );
-        return;
-    }
-    /* Revealed from the left, out of the icon it belongs to, and faded with it:
-     * the text stays where it will end up, so what shows is always its start. */
-    clipped = SDL_RenderIsClipEnabled( ui->renderer );
-    SDL_RenderGetClipRect( ui->renderer, &previous );
-    clip = (SDL_Rect){ x, 0, (int)(entry->width * open + 0.5f), ui->height };
-    if (clipped && !SDL_IntersectRect( &clip, &previous, &clip )) return;
-    dst = (SDL_Rect){ x, y, entry->width, entry->height };
-    SDL_RenderSetClipRect( ui->renderer, &clip );
-    SDL_SetTextureAlphaMod( entry->texture, (Uint8)(255 * open) );
-    SDL_RenderCopy( ui->renderer, entry->texture, NULL, &dst );
-    SDL_SetTextureAlphaMod( entry->texture, 255 );
-    SDL_RenderSetClipRect( ui->renderer, clipped ? &previous : NULL );
 }
 
 void ui_text_centered( struct ui *ui, TTF_Font *font, int cx, int y, const char *text, SDL_Color color )
@@ -828,58 +755,35 @@ int ui_text_wrapped( struct ui *ui, TTF_Font *font, int x, int y, int max_width,
  * Header, footer and overlays
  */
 
+/* The header of a screen that is not gone back from (waiting, downloading): the
+ * shell's own top bar (sh_top) -- the cork and the name at the left, where one
+ * is after them, and the clock and the battery at the right. */
 void ui_header( struct ui *ui, const char *title, const char *context )
 {
-    const int band = UI_HEADER_HEIGHT - 4;
-    int title_right;
-
-    ui_fill( ui, 0, 0, ui->width, band, ui->panel );
-    if (!ui_animated( ui )) ui_fill( ui, 0, band, ui->width, 2, ui->selection );
-    ui_rounded( ui, 28, band / 2 - 12, 18, 24, 5, (SDL_Color){ 199, 154, 98, 255 } );
-    ui_text( ui, ui->normal, 56, (band - TTF_FontHeight( ui->normal )) / 2, "CorkDeck", ui->value );
-    ui_text_centered( ui, ui->large, ui->width / 2, (band - TTF_FontHeight( ui->large )) / 2, title, ui->value );
-    title_right = ui->width / 2 + ui_text_width( ui, ui->large, title ) / 2;
-    if (context && context[0])
-    {
-        int max_width = ui->width - 28 - title_right - 30, width = ui_text_width( ui, ui->small, context );
-
-        if (max_width > 40)
-            ui_text_fit( ui, ui->small, ui->width - 28 - (width < max_width ? width : max_width),
-                         (band - TTF_FontHeight( ui->small )) / 2, max_width, context, ui->dim, 1 );
-    }
-}
-
-/* The header of a screen one goes back from, as the reference has it: the arrow
- * and the screen's name at the left, the clock and the battery at the right, and
- * nothing in the middle. */
-void ui_header_back( struct ui *ui, const char *title, const char *context )
-{
     const int cy = UI_HEADER_CENTRE;
-    int x = UI_HEADER_MARGIN, i;
+    int x = UI_HEADER_MARGIN;
 
-    /* The same shading over the top as the shell's, rather than a band of its
-     * own: one screen should not look like it has a bar the others do not. */
-    /* The arrow, drawn rather than written, so it needs no glyph of its own. */
-    for (i = 0; i < 9; i++)
+    ui_fill( ui, 0, 0, ui->width, 64, UI_BAR );
+    ui_rounded( ui, x, cy - 13, 18, 24, 5, (SDL_Color){ 199, 154, 98, 255 } );
+    ui_fill( ui, x + 2, cy + 6, 14, 3, (SDL_Color){ 168, 124, 72, 255 } );
+    ui_text( ui, ui->normal, x + 28, cy - TTF_FontHeight( ui->normal ) / 2, "CorkDeck", ui->value );
+    x += 28 + ui_text_width( ui, ui->normal, "CorkDeck" ) + 22;
+    if (title && title[0])
     {
-        ui_rounded( ui, x + i, cy - i, 2, 2, 1, ui->value );
-        ui_rounded( ui, x + i, cy + i, 2, 2, 1, ui->value );
+        ui_text_fit( ui, ui->small, x, cy - TTF_FontHeight( ui->small ) / 2, 430, title, ui->dim, 0 );
+        x += ui_text_width( ui, ui->small, title ) + 10;
     }
-    ui_fill( ui, x + 2, cy - 1, 18, 2, ui->value );
-    /* Room around it for the light to go round, when the cursor is on it. */
-    if (ui->back_focused)
-        ui_animated_border( ui, x - 14, cy - 22, 48, 44, 14, 2, UI_FOCUS_DIM, UI_FOCUS_LIT );
-    ui_text( ui, ui->normal, x + 50, cy - TTF_FontHeight( ui->normal ) / 2, title, ui->value );
-    x += 50 + ui_text_width( ui, ui->normal, title ) + 20;
-    if (context && context[0])
-    {
-        int room = ui->width - 300 - x;
-
-        if (room > 60)
-            ui_text_fit( ui, ui->small, x, cy - TTF_FontHeight( ui->small ) / 2, room, context, ui->dim, 0 );
-    }
+    if (context && context[0] && ui->width - 300 - x > 60)
+        ui_text_fit( ui, ui->small, x, cy - TTF_FontHeight( ui->small ) / 2, ui->width - 300 - x, context, ui->dim, 0 );
     ui->status_left = ui->width;
     if (ui->header_status) ui->header_status( ui->header_status_data, ui->width - UI_HEADER_MARGIN, cy );
+}
+
+/* The header of a screen one goes back from. */
+void ui_header_back( struct ui *ui, const char *title, const char *context )
+{
+    /* Every screen has the shell's top bar; B goes back, as everywhere. */
+    ui_header( ui, title, context );
 }
 
 static SDL_Texture *button_glyph( struct ui *ui, int button )
@@ -904,11 +808,8 @@ static SDL_Texture *button_glyph( struct ui *ui, int button )
     return NULL;
 }
 
-enum hint_align { HINTS_CENTRED, HINTS_RIGHT };
-
-/* Hints on the line through y, centred on x or ending there. */
-static void draw_hints( struct ui *ui, const struct ui_hint *hints, int count, int x, int y, enum hint_align align,
-                        SDL_Color label_color )
+/* Hints on the line through y, ending at x. */
+static void draw_hints( struct ui *ui, const struct ui_hint *hints, int count, int x, int y, SDL_Color label_color )
 {
     const int glyph_gap = 10, label_gap = 8, pair_gap = 26;
     int i, total = 0, widths[UI_FOOTER_HINTS], heights[UI_FOOTER_HINTS];
@@ -932,7 +833,7 @@ static void draw_hints( struct ui *ui, const struct ui_hint *hints, int count, i
     }
     if (count) total -= hints[count - 1].label && hints[count - 1].label[0] ? pair_gap : glyph_gap;
 
-    x -= align == HINTS_RIGHT ? total : total / 2;
+    x -= total;
     ui->footer_count = 0;
     for (i = 0; i < count; i++)
     {
@@ -960,14 +861,16 @@ static void draw_hints( struct ui *ui, const struct ui_hint *hints, int count, i
     }
 }
 
+/* The footer every screen has: the hints at the right of the bottom bar, where
+ * the shell puts its own (SteamOS keeps them there too). */
 void ui_footer( struct ui *ui, const struct ui_hint *hints, int count )
 {
-    draw_hints( ui, hints, count, ui->width / 2, ui->height - 26, HINTS_CENTRED, ui->dim );
+    draw_hints( ui, hints, count, ui->width - UI_HEADER_MARGIN, UI_FOOTER_Y - 6, ui->text );
 }
 
 void ui_hints_right( struct ui *ui, const struct ui_hint *hints, int count, int right, int y )
 {
-    draw_hints( ui, hints, count, right, y, HINTS_RIGHT, ui->text );
+    draw_hints( ui, hints, count, right, y, ui->text );
 }
 
 void ui_start_screen( struct ui *ui )
@@ -982,6 +885,132 @@ void ui_fade( struct ui *ui )
 
     if (ui->animations && elapsed < FADE_MS)
         ui_fill( ui, 0, 0, ui->width, ui->height, (SDL_Color){ 0, 0, 0, 200 * (FADE_MS - elapsed) / FADE_MS } );
+}
+
+float ui_ease( float from, float to, Uint32 dt )
+{
+    float k = 1.0f - expf( -(float)dt / 50.0f );
+
+    if (fabsf( to - from ) < 0.5f || dt > 400) return to;
+    return from + (to - from) * k;
+}
+
+float ui_progress( const struct ui *ui, Uint32 start, Uint32 ms )
+{
+    float t;
+
+    if (!ui->animations) return 1;
+    t = (float)(SDL_GetTicks() - start) / ms;
+    if (t >= 1) return 1;
+    t = 1 - t;
+    return 1 - t * t * t;
+}
+
+void ui_focus_ring( struct ui *ui, int x, int y, int w, int h )
+{
+    static float rx, ry, rw, rh;
+    static Uint32 drawn, screen;
+    Uint32 now = SDL_GetTicks(), dt = now - drawn;
+
+    /* A frame not drawn for a while, or drawn on another screen, starts where it is. */
+    if (!ui->animations || screen != ui->fx_start || dt > 200)
+    {
+        rx = x; ry = y; rw = w; rh = h;
+    }
+    else if (dt)
+    {
+        rx = ui_ease( rx, x, dt ); ry = ui_ease( ry, y, dt );
+        rw = ui_ease( rw, w, dt ); rh = ui_ease( rh, h, dt );
+    }
+    drawn = now;
+    screen = ui->fx_start;
+    ui_animated_border( ui, (int)lroundf( rx ) - 5, (int)lroundf( ry ) - 5, (int)lroundf( rw ) + 10,
+                        (int)lroundf( rh ) + 10, 3, 3, UI_ACCENT, ui->value );
+}
+
+/* Asked for while a frame is drawn, drawn as it is shown: over the rows after
+ * it too, so nothing drawn later covers it on its way. */
+static SDL_Rect glow_wanted;
+static int glow_pending;
+
+void ui_focus_glow( struct ui *ui, int x, int y, int w, int h )
+{
+    (void)ui;
+    glow_wanted = (SDL_Rect){ x, y, w, h };
+    glow_pending = 1;
+}
+
+void ui_focus_glow_drop( void )
+{
+    glow_pending = 0;
+}
+
+static void draw_focus_glow( struct ui *ui )
+{
+    static float rx, ry, rw, rh;
+    static Uint32 drawn, screen;
+    Uint32 now = SDL_GetTicks(), dt = now - drawn;
+    int ix, iy, iw, ih, x = glow_wanted.x, y = glow_wanted.y, w = glow_wanted.w, h = glow_wanted.h;
+
+    if (!glow_pending) return;
+    glow_pending = 0;
+    SDL_RenderSetClipRect( ui->renderer, NULL );
+
+    if (!ui->animations || screen != ui->fx_start || dt > 200)
+    {
+        rx = x; ry = y; rw = w; rh = h;
+    }
+    else if (dt)
+    {
+        rx = ui_ease( rx, x, dt ); ry = ui_ease( ry, y, dt );
+        rw = ui_ease( rw, w, dt ); rh = ui_ease( rh, h, dt );
+    }
+    drawn = now;
+    screen = ui->fx_start;
+    ix = (int)lroundf( rx ); iy = (int)lroundf( ry ); iw = (int)lroundf( rw ); ih = (int)lroundf( rh );
+    ui_rounded( ui, ix, iy, iw, ih, 8, (SDL_Color){ 255, 255, 255, 26 } );
+    ui_rounded( ui, ix, iy + 6, 4, ih - 12 > 4 ? ih - 12 : 4, 2, UI_ACCENT );
+}
+
+float ui_glide( struct ui *ui, enum ui_glide slot, float target )
+{
+    static float value[UI_GLIDE_COUNT];
+    static Uint32 drawn[UI_GLIDE_COUNT], screen[UI_GLIDE_COUNT];
+    Uint32 now = SDL_GetTicks(), dt = now - drawn[slot];
+
+    if (!ui->animations || screen[slot] != ui->fx_start || dt > 200) value[slot] = target;
+    else if (dt) value[slot] = ui_ease( value[slot], target, dt );
+    drawn[slot] = now;
+    screen[slot] = ui->fx_start;
+    return value[slot];
+}
+
+#define ENTER_MS 280
+#define ENTER_RISE 28
+/* Under the top bar of 64 and above the bottom one. */
+#define ENTER_TOP 64
+
+void ui_enter_begin( struct ui *ui, Uint32 opened )
+{
+    float e = ui_progress( ui, opened, ENTER_MS );
+    int rise = (int)((1 - e) * ENTER_RISE);
+    SDL_Rect view = { 0, rise, ui->width, ui->height }, clip = { 0, ENTER_TOP - rise, ui->width,
+                                                              UI_FOOTER_Y - 32 - ENTER_TOP };
+
+    if (!rise) return;
+    SDL_RenderSetViewport( ui->renderer, &view );
+    SDL_RenderSetClipRect( ui->renderer, &clip );
+}
+
+void ui_enter_end( struct ui *ui, Uint32 opened )
+{
+    float e = ui_progress( ui, opened, ENTER_MS );
+
+    if (e >= 1) return;
+    SDL_RenderSetClipRect( ui->renderer, NULL );
+    SDL_RenderSetViewport( ui->renderer, NULL );
+    ui_fill( ui, 0, ENTER_TOP, ui->width, UI_FOOTER_Y - 32 - ENTER_TOP,
+             (SDL_Color){ 14, 20, 27, (Uint8)(230 * (1 - e)) } );
 }
 
 float ui_highlight( struct ui *ui, float target_y )
@@ -1312,6 +1341,7 @@ void (*ui_present_hook)( SDL_Renderer *renderer );
 
 void ui_present( struct ui *ui )
 {
+    draw_focus_glow( ui );
     if (ui->screen)
     {
         SDL_SetRenderTarget( ui->renderer, NULL );
@@ -1401,14 +1431,8 @@ static void draw_card( struct ui *ui, const char *title, const char *heading, co
                      (SDL_Color){ 3, 6, 10, 20 }, 1 );
     }
 
-    /* The panel: a shadow under it so it reads as standing over the screen, the
-     * launcher's own card colour, and the light that goes round what has the
-     * focus -- which, while a modal is up, is the modal. */
-    ui_rounded( ui, x + 6, y + 10, w, h, 22, (SDL_Color){ 0, 0, 0, 120 } );
-    ui_rounded( ui, x, y, w, h, 22, (SDL_Color){ 19, 27, 37, 255 } );
-    ui_rounded( ui, x, y, w, margin + title_h + 12, 22, (SDL_Color){ 33, 44, 58, 255 } );
-    ui_outline( ui, x, y, w, h, 22, 2, (SDL_Color){ 58, 76, 98, 255 } );
-
+    ui_sheet( ui, x, y, w, h );
+    ui_fill( ui, x, y + margin + title_h, w, 1, UI_HOVER );
     y += margin - 8;
     ui_text_fit( ui, ui->normal, x + margin, y, text_w, title, ui->value, 0 );
     y += title_h + 16 + 8;
@@ -1473,15 +1497,15 @@ int ui_ask( struct ui *ui, const char *title, const char *text, const struct ui_
  * the light round the one in focus. Returns the item chosen, or -1. */
 int ui_menu( struct ui *ui, const char *title, const char *const *items, int count, int selection )
 {
-    static const struct ui_hint hints[] = { { UI_A, "Choose" }, { UI_B, "Close" } };
+    static const struct ui_hint hints[] = { { UI_B, "Close" }, { UI_A, "Choose" } };
     const int margin = 28, item_h = 52, hints_h = 34;
     struct ui_input input;
-    int w = 520, h, x, y, top, i, chosen = -1;
+    int w = 640, h, x, y, top, i, chosen = -1, first = 0, visible = count > 9 ? 9 : count;
 
     if (count <= 0) return -1;
     if (selection < 0 || selection >= count) selection = 0;
     /* Its own height, so the hints stand under the last item rather than on it. */
-    h = margin + TTF_FontHeight( ui->normal ) + 14 + count * item_h + 14 + hints_h + margin / 2;
+    h = margin + TTF_FontHeight( ui->normal ) + 14 + visible * item_h + 14 + hints_h + margin / 2;
     x = (ui->width - w) / 2;
     y = (ui->height - h) / 2;
 
@@ -1497,15 +1521,20 @@ int ui_menu( struct ui *ui, const char *title, const char *const *items, int cou
             if (input.button == UI_A) { chosen = selection; goto done; }
             if (input.button == UI_UP && selection > 0) selection--;
             if (input.button == UI_DOWN && selection + 1 < count) selection++;
+            if (input.touch == UI_TOUCH_SCROLL_UP && selection + 1 < count) selection++;
+            if (input.touch == UI_TOUCH_SCROLL_DOWN && selection > 0) selection--;
             if (input.touch == UI_TOUCH_TAP)
             {
                 int hit = (input.y - (y + margin + TTF_FontHeight( ui->normal ) + 14)) / item_h;
 
-                if (input.x < x || input.x >= x + w || hit < 0 || hit >= count) continue;
-                chosen = hit;
+                if (input.x < x || input.x >= x + w || input.y < y + margin + TTF_FontHeight( ui->normal ) + 14 ||
+                    hit < 0 || hit >= visible) continue;
+                chosen = first + hit;
                 goto done;
             }
         }
+        if (selection < first) first = selection;
+        if (selection >= first + visible) first = selection - visible + 1;
         if (selection != previous) ui_sound( ui, LAUNCHER_SOUND_MOVE );
         if (ui->snapshot)
         {
@@ -1513,23 +1542,23 @@ int ui_menu( struct ui *ui, const char *title, const char *const *items, int cou
             if (ui->modal_depth < 2) ui_fill( ui, 0, 0, ui->width, ui->height, (SDL_Color){ 4, 7, 11, 205 } );
         }
         else ui_background( ui );
-        ui_rounded( ui, x + 6, y + 10, w, h, 22, (SDL_Color){ 0, 0, 0, 120 } );
-        ui_rounded( ui, x, y, w, h, 22, (SDL_Color){ 19, 27, 37, 255 } );
-        /* The title is a band of its own, so it is not taken for the first choice. */
-        ui_rounded( ui, x, y, w, margin + TTF_FontHeight( ui->normal ) + 4, 22, (SDL_Color){ 33, 44, 58, 255 } );
-        ui_outline( ui, x, y, w, h, 22, 2, (SDL_Color){ 58, 76, 98, 255 } );
+        ui_sheet( ui, x, y, w, h );
         ui_text_fit( ui, ui->normal, x + margin, y + margin / 2 + 2, w - 2 * margin, title, ui->value, 0 );
         top = y + margin + TTF_FontHeight( ui->normal ) + 14;
-        for (i = 0; i < count; i++)
+        /* As the rest of the shell: the light band of the chosen item glides to it
+         * under the items, with the accent at its edge. */
         {
-            int row = top + i * item_h;
+            int band = (int)lroundf( ui_glide( ui, UI_GLIDE_MENU, (float)(top + (selection - first) * item_h) ) );
 
-            ui_rounded( ui, x + 14, row + 2, w - 28, item_h - 6, 6,
-                        i == selection ? (SDL_Color){ 33, 44, 58, 255 } : (SDL_Color){ 24, 33, 44, 255 } );
-            if (i == selection)
-                ui_animated_border( ui, x + 14, row + 2, w - 28, item_h - 6, 12, 2, UI_FOCUS_DIM, UI_FOCUS_LIT );
+            ui_rounded( ui, x + 10, band + 2, w - 20, item_h - 4, 8, UI_HOVER );
+            ui_rounded( ui, x + 10, band + 12, 4, item_h - 24, 2, UI_ACCENT );
+        }
+        for (i = first; i < first + visible; i++)
+        {
+            int row = top + (i - first) * item_h;
+
             ui_text_fit( ui, ui->normal, x + 14 + ROW_PADDING, row + (item_h - TTF_FontHeight( ui->normal )) / 2,
-                         w - 28 - 2 * ROW_PADDING, items[i], i == selection ? ui->value : ui->text, 0 );
+                         w - 28 - 2 * ROW_PADDING, items[i], i == selection ? ui->value : ui->text, i == selection );
         }
         ui_hints_right( ui, hints, 2, x + w - margin, y + h - margin / 2 - hints_h / 2 );
         ui_fade( ui );
@@ -1582,11 +1611,7 @@ void ui_progress_update( struct ui *ui, const char *title, const char *status,
     }
     else ui_background( ui );
 
-    ui_rounded( ui, x + 6, y + 10, w, h, 22, (SDL_Color){ 0, 0, 0, 120 } );
-    ui_rounded( ui, x, y, w, h, 22, (SDL_Color){ 24, 33, 44, 250 } );
-    ui_rounded_texture( ui, ui_sheen( ui ), NULL, (SDL_Rect){ x, y, w, h / 3 }, 22,
-                        (SDL_Color){ 255, 255, 255, 14 } );
-    ui_outline( ui, x, y, w, h, 22, 2, (SDL_Color){ 58, 76, 98, 255 } );
+    ui_sheet( ui, x, y, w, h );
     ui_text_fit( ui, ui->normal, x + margin, y + 30, w - 2 * margin, title, ui->value, 0 );
     ui_text_fit( ui, ui->small, x + margin, y + 78, w - 2 * margin, status, ui->text, 0 );
 
@@ -1699,18 +1724,215 @@ static enum ui_action action_result( struct ui *ui, enum ui_action action )
     return action;
 }
 
+/* Keep service actions in their original order. Only their presentation is
+ * grouped, so the component manager and Steam keep their own action IDs. */
+static enum ui_action service_list( struct ui *ui, struct ui_list *list, const char *title,
+                                    const char *context, const struct ui_row *rows, int count )
+{
+    /* As the settings: a row is its name and what it is at, and the long text of
+     * the one in focus stands in a place of its own under the rows. */
+    enum { rail = 336, top = 84, step = 64, visible = 6, help_y = 516 };
+    struct ui_input input;
+    /* Where the section's and the row's highlights are drawn now: they glide to
+     * the chosen ones, and the rows of a section just chosen come in. */
+    float section_y = -1, row_y = -1, scroll = 0;
+    Uint32 moved = 0, section_changed = 0;
+    int shown_section = -1;
+    ui_start_screen( ui );
+    while (ui_begin_frame( ui ))
+    {
+        int i, start, end, previous, first, pos, before;
+        const struct ui_row *selected;
+        struct ui_hint hints[6] = { { UI_L, NULL }, { UI_R, "Sections" } };
+        int n = 2;
+
+        if (list->selection < 0 || list->selection >= count) list->selection = 0;
+        previous = list->selection;
+        start = previous;
+        while (start && !rows[start].section) --start;
+        end = start + 1;
+        while (end < count && !rows[end].section) ++end;
+        before = start ? start - 1 : 0;
+        while (before && !rows[before].section) --before;
+        first = previous < start + visible ? start : previous - visible + 1;
+        selected = &rows[previous];
+        while (ui_poll( ui, &input ))
+        {
+            int key = input.button;
+            if (input.touch == UI_TOUCH_TAP)
+            {
+                if (input.y < 64) return action_result( ui, UI_ACTION_BACK );
+                if (input.x < rail)
+                {
+                    for (i = 0, pos = 84; i < count; i++) if (rows[i].section)
+                    {
+                        if (input.y >= pos && input.y < pos + 60)
+                        {
+                            list->selection = i;
+                            list->in_sections = 0;
+                            break;
+                        }
+                        pos += 60;
+                    }
+                    break;
+                }
+                if (input.y < top || input.y >= top + step * visible) continue;
+                i = first + (input.y - top) / step;
+                if (i >= end) continue;
+                list->in_sections = 0;
+                list->selection = i;
+                if (i != previous || rows[i].disabled) break;
+                key = UI_A;
+            }
+            if (input.touch == UI_TOUCH_SCROLL_UP) key = UI_DOWN;
+            if (input.touch == UI_TOUCH_SCROLL_DOWN) key = UI_UP;
+            if ((key == UI_MINUS || key == UI_PLUS) && ui->global_key && !ui->modal_depth &&
+                ui->global_key( ui->global_data, key )) return UI_ACTION_BACK;
+            if (key == UI_B) return action_result( ui, UI_ACTION_BACK );
+            if (key == UI_LEFT) list->in_sections = 1;
+            else if (key == UI_RIGHT || (key == UI_A && list->in_sections)) list->in_sections = 0;
+            else if (key == UI_L || (key == UI_UP && list->in_sections)) list->selection = before;
+            else if (key == UI_R || (key == UI_DOWN && list->in_sections))
+            {
+                if (end < count) list->selection = end;
+            }
+            else if (key == UI_UP || key == UI_DOWN)
+            {
+                int delta = key == UI_UP ? -1 : 1, next = previous + delta;
+                while (next >= 0 && next < count && rows[next].disabled) next += delta;
+                if (next >= 0 && next < count) list->selection = next;
+            }
+            else if (key == UI_X && selected->help)
+            {
+                ui_message( ui, selected->label, selected->help );
+                ui_start_screen( ui );
+            }
+            else if (key == UI_A && !selected->disabled) return action_result( ui, UI_ACTION_CHOOSE );
+            break;
+        }
+        if (!ui->running) break;
+        if (previous != list->selection)
+        {
+            ui_sound( ui, LAUNCHER_SOUND_MOVE );
+            previous = list->selection;
+            start = previous;
+            while (start && !rows[start].section) --start;
+            end = start + 1;
+            while (end < count && !rows[end].section) ++end;
+            first = previous < start + visible ? start : previous - visible + 1;
+            selected = &rows[previous];
+        }
+        ui_background( ui );
+        ui_header_back( ui, title, context );
+        ui_fill( ui, 0, 64, rail, ui->height - 122, UI_RAIL );
+        {
+            Uint32 now = SDL_GetTicks(), dt = now - moved;
+            int target_section = 84, target_scroll = (first - start) * step, target_row;
+
+            for (i = 0; i < start; i++) if (rows[i].section) target_section += 60;
+            if (shown_section != start)
+            {
+                if (shown_section >= 0) section_changed = now;
+                shown_section = start;
+            }
+            /* The rows scroll to the ones shown rather than being swapped, and the
+             * row's band follows the row where it is drawn. */
+            if (section_y < 0 || !ui->animations || dt > 200 || section_changed == now) scroll = target_scroll;
+            else scroll = ui_ease( scroll, target_scroll, dt );
+            target_row = top + (previous - start) * step - (int)lroundf( scroll );
+            if (section_y < 0 || !ui->animations || dt > 200) { section_y = target_section; row_y = target_row; }
+            else
+            {
+                section_y = ui_ease( section_y, target_section, dt );
+                row_y = section_changed == now ? target_row : ui_ease( row_y, target_row, dt );
+            }
+            moved = now;
+            ui_fill( ui, 0, (int)section_y, rail, 60, UI_HOVER );
+            if (list->in_sections) ui_fill( ui, 0, (int)section_y, 5, 60, UI_ACCENT );
+            if (!list->in_sections)
+            {
+                SDL_Rect clip = { rail, top, ui->width - rail, visible * step };
+                SDL_RenderSetClipRect( ui->renderer, &clip );
+                ui_fill( ui, rail, (int)row_y, ui->width - rail, step - 1, UI_HOVER );
+                ui_fill( ui, rail, (int)row_y, 4, step - 1, UI_ACCENT );
+                SDL_RenderSetClipRect( ui->renderer, NULL );
+            }
+        }
+        for (i = 0, pos = 84; i < count; i++) if (rows[i].section)
+        {
+            ui_text_fit( ui, ui->small, 32, pos + 17, rail - 48, rows[i].section,
+                         i == start ? ui->value : ui->dim, i == start );
+            pos += 60;
+        }
+        /* The section's name is the one lit on the left; where one is in it is said in the footer. */
+        char indicator[40];
+        snprintf( indicator, sizeof(indicator), "%d / %d", previous - start + 1, end - start );
+        if (!list->in_sections) ui_text( ui, ui->small, rail + 32, UI_FOOTER_Y - 6 - TTF_FontHeight( ui->small ) / 2, indicator, ui->dim );
+        {
+            SDL_Rect clip = { rail, top, ui->width - rail, visible * step };
+            SDL_RenderSetClipRect( ui->renderer, &clip );
+        }
+        for (i = start + (int)scroll / step; i < end && i <= start + (int)scroll / step + visible; i++)
+        {
+            int y = top + (i - start) * step - (int)lroundf( scroll ), current = i == previous && !list->in_sections;
+            const struct ui_row *item = rows + i;
+            SDL_Color ink = item->disabled ? ui->dim : item->destructive ? ui->danger : ui->value;
+            int value_w = item->value[0] ? 336 : 0;
+            ui_fill( ui, rail, y + step - 1, ui->width - rail, 1, UI_RULE );
+            ui_text_fit( ui, ui->normal, rail + 32, y + (step - TTF_FontHeight( ui->normal )) / 2, 846 - value_w,
+                         item->label, ink, current );
+            if (value_w)
+            {
+                int width = ui_text_width( ui, ui->small, item->value );
+                if (width > value_w) width = value_w;
+                ui_text_fit( ui, ui->small, ui->width - 48 - width, y + (step - TTF_FontHeight( ui->small )) / 2, width,
+                             item->value, ui_value_color( ui, item, current ), current );
+            }
+        }
+        SDL_RenderSetClipRect( ui->renderer, NULL );
+        /* The text of the row in focus, or of the section while the sections have it. */
+        {
+            int ty = help_y;
+            const char *heading = list->in_sections ? rows[start].section : selected->label;
+            const char *body = list->in_sections ? NULL : selected->help;
+
+            ui_fill( ui, rail + 32, help_y - 18, ui->width - rail - 80, 1, UI_RULE );
+            ty += ui_text_wrapped( ui, ui->normal, rail + 32, ty, ui->width - rail - 80, 2, heading, ui->value, 0 ) *
+                  (TTF_FontHeight( ui->normal ) + 4) + 10;
+            if (body) ui_text_wrapped( ui, ui->small, rail + 32, ty, ui->width - rail - 80, 4, body, ui->text, 0 );
+        }
+        {
+            float e = ui_progress( ui, section_changed, 220 );
+
+            if (e < 1) ui_fill( ui, rail, 64, ui->width - rail, ui->height - 122,
+                                (SDL_Color){ 14, 20, 27, (Uint8)(220 * (1 - e)) } );
+        }
+        if (selected->help) hints[n++] = (struct ui_hint){ UI_X, "Info" };
+        hints[n++] = (struct ui_hint){ UI_B, "Back" };
+        if (list->in_sections || !selected->disabled) hints[n++] = (struct ui_hint){ UI_A, "Choose" };
+        ui_hints_right( ui, hints, n, ui->width - 48, UI_FOOTER_Y - 6 );
+        ui_draw_toast( ui );
+        ui_fade( ui );
+        ui_present( ui );
+        ui_wait( ui );
+    }
+    return UI_ACTION_QUIT;
+}
+
 enum ui_action ui_list_run( struct ui *ui, struct ui_list *list, const char *title, const char *context,
                             const struct ui_row *rows, int count, int can_reset )
 {
     ui_trace( ui, "[UI] list \"%s\": %d rows, on \"%s\"", title ? title : "", count,
               count > 0 && list->selection >= 0 && list->selection < count ? rows[list->selection].label : "" );
-    /* The same width and the same flat surfaces as the settings screens: one
-     * language for every list the launcher shows. */
+    if (count > 0 && rows[0].section) return service_list( ui, list, title, context, rows, count );
     const int column_x = UI_HEADER_MARGIN;
     const int visible = (ui->height - LIST_TOP - 86) / ROW_HEIGHT;
     struct ui_input input;
     SDL_Rect clip;
-    int column_w = 1280 - 2 * UI_HEADER_MARGIN, value_right, first, end, scroll, i;
+    int details = 0, value_right, first, end, scroll, i, column_w;
+    for (i = 0; i < count; i++)
+        if (rows[i].help && rows[i].help[0]) { details = 1; break; }
+    column_w = ui->width - 2 * column_x - (details ? 390 : 0) - (count > visible ? 22 : 0);
 
     if (!list->started)
     {
@@ -1800,8 +2022,8 @@ enum ui_action ui_list_run( struct ui *ui, struct ui_list *list, const char *tit
                 else
                 {
                     while (next >= 0 && next < count && rows[next].disabled) next += direction;
+                    /* The top row is the top: B goes back, there is no arrow to stop on. */
                     if (next >= 0 && next < count) list->selection = next;
-                    else if (direction < 0) list->in_header = 1;
                 }
             }
         }
@@ -1812,25 +2034,24 @@ enum ui_action ui_list_run( struct ui *ui, struct ui_list *list, const char *tit
         scroll = (int)lroundf( list->scroll );
         row = rows + list->selection;
 
-        /* Options use the same calm, layered surface as Home: a dark sheet
-         * anchored to the left, spacious cards, and one obvious focus target. */
         ui_background( ui );
-        if (ui->glow)
+        if (details)
         {
-            SDL_Rect glow = { column_x + column_w - 80, 54, 360, 360 };
-            SDL_SetTextureColorMod( ui->glow, 136, 158, 190 );
-            SDL_SetTextureAlphaMod( ui->glow, 46 );
-            SDL_RenderCopy( ui->renderer, ui->glow, NULL, &glow );
+            int x = ui->width - 408, ty = LIST_TOP;
+            ui_fill( ui, x, 64, 408, ui->height - 122, UI_RAIL );
+            x += 26;
+            ty += ui_text_wrapped( ui, ui->normal, x, ty, 348, 3, row->label, ui->value, 0 ) *
+                  (TTF_FontHeight( ui->normal ) + 4) + 12;
+            if (row->value[0])
+                ty += ui_text_wrapped( ui, ui->small, x, ty, 348, 3, row->value,
+                                       ui_value_color( ui, row, 1 ), 0 ) * (TTF_FontHeight( ui->small ) + 4) + 16;
+            ui_fill( ui, x, ty, 348, 1, UI_HOVER );
+            if (row->help) ui_text_wrapped( ui, ui->small, x, ty + 18, 348, (630 - ty) / (TTF_FontHeight( ui->small ) + 4),
+                                            row->help, ui->dim, 0 );
         }
-        ui_gradient( ui, 0, 0, ui->width, ui->height, (SDL_Color){ 3, 6, 10, 156 },
-                     (SDL_Color){ 3, 6, 10, 20 }, 1 );
         ui->back_focused = list->in_header;
         ui_header_back( ui, title, context );
         ui->back_focused = 0;
-        column_w = ui->width - UI_HEADER_MARGIN - column_x;
-        /* A list long enough to scroll gives the bar its room out of its own
-         * width, so the bar stays inside the margin rather than past it. */
-        if (count > visible) column_w -= 22;
         value_right = column_x + column_w - ROW_PADDING;
         bar = ui_highlight( ui, LIST_TOP + list->selection * ROW_HEIGHT + 2 ) - list->scroll;
         /* A row half in and half out while the list slides is cut, not drawn
@@ -1852,12 +2073,12 @@ enum ui_action ui_list_run( struct ui *ui, struct ui_list *list, const char *tit
             SDL_Color color = rows[i].disabled ? ui->dim : rows[i].destructive ? ui->danger : current ? ui->value : ui->text;
 
             any_adjustable |= rows[i].adjustable && !rows[i].disabled;
-            /* Each row is a panel; the one in focus is lighter and framed. */
-            ui_rounded( ui, column_x, y + 1, column_w, ROW_HEIGHT - 6, 6,
-                        current && !list->in_header ? (SDL_Color){ 33, 44, 58, 255 } : (SDL_Color){ 24, 33, 44, 255 } );
+            ui_fill( ui, column_x, y + ROW_HEIGHT - 1, column_w, 1, UI_RULE );
             if (current && !list->in_header)
-                ui_animated_border( ui, column_x, (int)bar - 1, column_w, ROW_HEIGHT - 6, 12, 2,
-                                    UI_FOCUS_DIM, UI_FOCUS_LIT );
+            {
+                ui_fill( ui, column_x, (int)bar - 2, column_w, ROW_HEIGHT - 1, UI_HOVER );
+                ui_fill( ui, column_x, (int)bar - 2, 4, ROW_HEIGHT - 1, UI_ACCENT );
+            }
             ui_text_fit( ui, ui->normal, column_x + ROW_PADDING, text_y, label_w, rows[i].label, color, current );
             if (value_w)
                 ui_text_fit( ui, ui->small, value_right - icon_w - disclosure_w - value_max,
@@ -1886,22 +2107,23 @@ enum ui_action ui_list_run( struct ui *ui, struct ui_list *list, const char *tit
                                              ((count - visible) * ROW_HEIGHT)),
                         5, thumb, 3, ui->selection );
         }
+        /* In the shell's order, A last at the right, where the shell's footer has it. */
         if (list->in_header)
         {
-            hints[hint_count++] = (struct ui_hint){ UI_A, "Back" };
             hints[hint_count++] = (struct ui_hint){ UI_DOWN, "List" };
+            hints[hint_count++] = (struct ui_hint){ UI_A, "Back" };
         }
         else
         {
             if (any_adjustable) hints[hint_count++] = (struct ui_hint){ UI_LEFT, NULL };
             if (any_adjustable) hints[hint_count++] = (struct ui_hint){ UI_RIGHT, "Change" };
-            if (!row->disabled) hints[hint_count++] = (struct ui_hint){ UI_A, row->adjustable ? "Next" : "Choose" };
             if (row->help) hints[hint_count++] = (struct ui_hint){ UI_X, "Info" };
             if (can_reset && row->adjustable && !row->disabled)
                 hints[hint_count++] = (struct ui_hint){ UI_Y, "Default" };
             hints[hint_count++] = (struct ui_hint){ UI_B, "Back" };
+            if (!row->disabled) hints[hint_count++] = (struct ui_hint){ UI_A, row->adjustable ? "Next" : "Choose" };
         }
-        ui_hints_right( ui, hints, hint_count, ui->width - 34, ui->height - 34 );
+        ui_footer( ui, hints, hint_count );
         ui_fade( ui );
         ui_present( ui );
         ui_wait( ui );
@@ -1916,58 +2138,10 @@ enum ui_action ui_list_run( struct ui *ui, struct ui_list *list, const char *tit
  * rest, each with its name, the line that says what it does, and what it is set
  * to on the right: a switch, a value, or an arrow into a screen of its own.
  */
-#define SET_SIDEBAR_X    UI_HEADER_MARGIN
-#define SET_SIDEBAR_W    286
-#define SET_GROUP_H      56
-/* A section stands further in from its outline than a row does: the names are
- * short, and the outline around them is the widest thing on the screen. */
-#define SET_SIDEBAR_PAD  26
-#define SET_ROW_X        (SET_SIDEBAR_X + SET_SIDEBAR_W + 32)
-#define SET_ROW_H        100
+#define SET_ROW_H        64
 #define DROPDOWN_ROW_H    48
 #define DROPDOWN_PADDING   8
 #define DROPDOWN_VISIBLE   5
-
-static int dropdown_scroll( const struct ui *ui, const struct ui_list *list, int count )
-{
-    int visible = count > 0 && count < DROPDOWN_VISIBLE ? count : DROPDOWN_VISIBLE;
-    int required = LIST_TOP + (list->selection + 1) * SET_ROW_H - 6 +
-                   visible * DROPDOWN_ROW_H + 2 * DROPDOWN_PADDING - (ui->height - 58);
-    return required > list->scroll_target ? required : list->scroll_target;
-}
-
-static void ui_switch( struct ui *ui, int x, int y, int on, int current, int disabled )
-{
-    const int w = 56, h = 30;
-    SDL_Color track = disabled ? (SDL_Color){ 38, 42, 48, 200 } :
-                      on ? ui->selection : (SDL_Color){ 52, 57, 64, 240 };
-    SDL_Color knob = on && !disabled ? (SDL_Color){ 18, 22, 28, 255 } :
-                     disabled ? (SDL_Color){ 92, 98, 106, 255 } : (SDL_Color){ 226, 230, 236, 255 };
-
-    ui_rounded( ui, x, y, w, h, h / 2, track );
-    ui_rounded( ui, on ? x + w - h + 3 : x + 3, y + 3, h - 6, h - 6, (h - 6) / 2, knob );
-    (void)current;
-}
-
-/* The arrow that says a row opens something of its own. */
-/* A chevron, pointing right for direction 1 and left for -1. */
-static void ui_chevron_dir( struct ui *ui, int x, int y, int direction, SDL_Color color )
-{
-    int i;
-
-    for (i = 0; i < 8; i++)
-    {
-        int cx = direction > 0 ? x + 8 - i : x + i;
-
-        ui_rounded( ui, cx, y + 8 - i, 2, 2, 1, color );
-        ui_rounded( ui, cx, y + 8 + i, 2, 2, 1, color );
-    }
-}
-
-static void ui_chevron( struct ui *ui, int x, int y, SDL_Color color )
-{
-    ui_chevron_dir( ui, x, y, 1, color );
-}
 
 static void ui_chevron_down( struct ui *ui, int x, int y, SDL_Color color )
 {
@@ -2018,7 +2192,7 @@ static int settings_dropdown( struct ui *ui, const struct ui_list *anchor,
             if (selection >= count) selection = count - 1;
         }
         visible = count < max_visible ? count : max_visible;
-        y = LIST_TOP + (anchor->selection + 1) * SET_ROW_H - (int)lroundf( anchor->scroll ) - 6;
+        y = 84 + (anchor->selection + 1) * SET_ROW_H - 6;   /* under the row, the rows starting at 84 */
         available = (ui->height - 58 - y - 2 * padding) / row_h;
         if (available > 0 && visible > available) visible = available;
         h = visible * row_h + 2 * padding;
@@ -2069,14 +2243,14 @@ static int settings_dropdown( struct ui *ui, const struct ui_list *anchor,
 
         if (ui->snapshot) SDL_RenderCopy( ui->renderer, ui->snapshot, NULL, NULL );
         else ui_background( ui );
-        ui_rounded( ui, x + 6, y + 8, panel_w, h, 14, (SDL_Color){ 0, 0, 0, 135 } );
-        ui_rounded( ui, x, y, panel_w, h, 14, (SDL_Color){ 24, 33, 44, 252 } );
-        ui_outline( ui, x, y, panel_w, h, 14, 2, (SDL_Color){ 58, 76, 98, 255 } );
+        ui_sheet( ui, x, y, panel_w, h );
         clip = (SDL_Rect){ x + 4, y + padding, panel_w - 8, visible * row_h };
         SDL_RenderSetClipRect( ui->renderer, &clip );
         {
             int i, first = scroll / row_h, end = (scroll + visible * row_h + row_h - 1) / row_h;
+            int band = (int)lroundf( ui_glide( ui, UI_GLIDE_DROPDOWN, (float)(y + padding + selection * row_h - scroll) ) );
 
+            ui_fill( ui, x, band, panel_w, row_h - 1, UI_HOVER );
             for (i = first; i < count && i < end; i++)
             {
                 int row_y = y + padding + i * row_h - scroll;
@@ -2085,9 +2259,6 @@ static int settings_dropdown( struct ui *ui, const struct ui_list *anchor,
                 int value_w = rows[i].value[0] ? ui_text_width( ui, ui->small, rows[i].value ) : 0;
 
                 if (value_w > panel_w / 3) value_w = panel_w / 3;
-                if (current)
-                    ui_animated_border( ui, x + 8, row_y + 2, panel_w - 16, row_h - 4, 10, 2,
-                                        UI_FOCUS_DIM, UI_FOCUS_LIT );
                 ui_text_fit( ui, ui->normal, x + 8 + ROW_PADDING,
                              row_y + (row_h - TTF_FontHeight( ui->normal )) / 2,
                              panel_w - 48 - 2 * ROW_PADDING - icon_w - value_w,
@@ -2138,350 +2309,4 @@ int ui_settings_dropdown_live( struct ui *ui, const struct ui_list *anchor, cons
                                int selection, int (*update)( void *data, int *selection ), void *data )
 {
     return settings_dropdown( ui, anchor, rows, 0, selection, update, data );
-}
-
-enum ui_action ui_settings_run( struct ui *ui, struct ui_list *list, const char *title, const char *context,
-                                const char *const *groups, int group_count,
-                                const struct ui_row *rows, int count, int can_reset, int *group )
-{
-    ui_trace( ui, "[UI] settings \"%s\": %d rows, on \"%s\"", title ? title : "", count,
-              count > 0 && list->selection >= 0 && list->selection < count ? rows[list->selection].label : "" );
-    /* The rows end where the clock and the battery begin, as everything else on
-     * the screen does. */
-    const int visible = (ui->height - LIST_TOP - 86) / SET_ROW_H;
-    int row_w, controls_right, scroll, first, end, settled;
-    int index[64], shown, i;
-    int deferred = -1, deferred_scroll = 0;
-    struct ui_input input;
-    SDL_Rect clip;
-
-    row_w = controls_right = 0;
-    if (!list->started)
-    {
-        ui_start_screen( ui );
-        list->started = 1;
-    }
-    while (ui_begin_frame( ui ))
-    {
-        const struct ui_row *row;
-        struct ui_hint hints[6];
-        int hint_count = 0, any_adjustable = 0;
-
-        if (count <= 0) return UI_ACTION_BACK;
-        if (!row_w) row_w = ui->width - UI_HEADER_MARGIN - SET_ROW_X;
-        if (*group >= group_count) *group = group_count - 1;
-        if (*group < 0) *group = 0;
-        int current_group = *group;
-        int previous = list->selection, focus = list->in_rows, header = list->in_header;
-        /* The rows of this section, in the order they were given. */
-        for (i = 0, shown = 0; i < count && shown < (int)(sizeof(index) / sizeof(index[0])); i++)
-            if (rows[i].group == *group) index[shown++] = i;
-        if (!shown) { *group = (*group + 1) % group_count; continue; }
-        if (list->selection >= shown) list->selection = shown - 1;
-        if (list->selection < 0) list->selection = 0;
-
-        while (ui_poll( ui, &input ))
-        {
-            int direction = 0;
-
-            if (deferred >= 0 && input.button == UI_A) continue;
-            if (deferred >= 0 && input.button == UI_B) { deferred = -1; continue; }
-            deferred = -1;
-
-            row = rows + index[list->selection];
-            switch (input.touch)
-            {
-            case UI_TOUCH_SCROLL_UP:
-            case UI_TOUCH_SCROLL_DOWN:
-            {
-                int direction = input.touch == UI_TOUCH_SCROLL_UP ? 1 : -1;
-                int next = list->selection + direction * input.steps;
-
-                if (next >= shown) next = shown - 1;
-                if (next < 0) next = 0;
-                while (next >= 0 && next < shown && rows[index[next]].disabled) next += direction;
-                if (next >= 0 && next < shown) list->selection = next;
-                continue;
-            }
-            case UI_TOUCH_SWIPE_LEFT:
-            case UI_TOUCH_SWIPE_RIGHT:
-                if (!row->disabled && row->adjustable)
-                    return action_result( ui, input.touch == UI_TOUCH_SWIPE_LEFT ? UI_ACTION_LEFT : UI_ACTION_RIGHT );
-                continue;
-            case UI_TOUCH_TAP:
-            {
-                int in_list = (input.y - LIST_TOP + (int)lroundf( list->scroll )) / SET_ROW_H;
-
-                if (input.y < UI_HEADER_HEIGHT) return action_result( ui, UI_ACTION_BACK );
-                /* A section under the finger, or a row of the one in focus. */
-                if (input.x >= SET_SIDEBAR_X && input.x < SET_SIDEBAR_X + SET_SIDEBAR_W && input.y >= LIST_TOP)
-                {
-                    int picked = (input.y - LIST_TOP) / SET_GROUP_H;
-
-                    if (picked >= 0 && picked < group_count && picked != *group)
-                    {
-                        *group = picked;
-                        break;
-                    }
-                    continue;
-                }
-                if (input.x < SET_ROW_X || input.x >= SET_ROW_X + row_w || input.y < LIST_TOP ||
-                    input.y >= LIST_TOP + visible * SET_ROW_H || in_list < 0 || in_list >= shown) continue;
-                list->selection = in_list;
-                row = rows + index[in_list];
-                if (row->disabled) continue;
-                if (row->adjustable) return action_result( ui, input.x >= SET_ROW_X + row_w / 2 ? UI_ACTION_RIGHT : UI_ACTION_LEFT );
-                if (row->kind == UI_ROW_DROPDOWN)
-                {
-                    deferred_scroll = dropdown_scroll( ui, list, row->choices );
-                    deferred = UI_ACTION_CHOOSE;
-                    break;
-                }
-                return action_result( ui, UI_ACTION_CHOOSE );
-            }
-            default:
-                break;
-            }
-            if (*group != current_group) break;
-            switch (input.button)
-            {
-            case UI_UP: direction = -1; break;
-            case UI_DOWN: direction = 1; break;
-            case UI_LEFT:
-                /* Holding a value, left changes it; otherwise it is the way back
-                 * to the sections. */
-                if (list->editing || list->in_header) { if (list->editing) return action_result( ui, UI_ACTION_LEFT ); break; }
-                if (list->in_rows) list->in_rows = 0;
-                break;
-            case UI_RIGHT:
-                if (list->editing) return action_result( ui, UI_ACTION_RIGHT );
-                if (list->in_header) break;
-                if (!list->in_rows && shown) list->in_rows = 1;
-                break;
-            case UI_A:
-                if (list->in_header) return action_result( ui, UI_ACTION_BACK );
-                if (!list->in_rows) { if (shown) list->in_rows = 1; break; }
-                if (row->disabled) break;
-                /* A switch turns over where it stands. A row with a value of its
-                 * own is taken hold of, and let go of the same way; everything
-                 * else simply happens. */
-                if (row->kind == UI_ROW_SWITCH) return action_result( ui, UI_ACTION_CHOOSE );
-                if (row->adjustable) { ui_sound( ui, LAUNCHER_SOUND_ACCEPT ); list->editing = !list->editing; break; }
-                if (row->kind == UI_ROW_DROPDOWN)
-                {
-                    deferred_scroll = dropdown_scroll( ui, list, row->choices );
-                    deferred = UI_ACTION_CHOOSE;
-                    break;
-                }
-                return action_result( ui, UI_ACTION_CHOOSE );
-            case UI_B:
-                if (list->editing) { ui_sound( ui, LAUNCHER_SOUND_BACK ); list->editing = 0; break; }
-                if (!list->in_header && list->in_rows) { ui_sound( ui, LAUNCHER_SOUND_BACK ); list->in_rows = 0; break; }
-                return action_result( ui, UI_ACTION_BACK );
-            case UI_Y:
-                if (can_reset && list->in_rows && !row->disabled && row->adjustable) return action_result( ui, UI_ACTION_RESET );
-                break;
-            case UI_X:
-                if (list->in_rows && row->help)
-                {
-                    ui_sound( ui, LAUNCHER_SOUND_ACCEPT );
-                    ui_message( ui, row->label, row->help );
-                    ui_start_screen( ui );
-                }
-                break;
-            }
-            if (deferred >= 0) break;
-            if (direction && !list->editing)
-            {
-                /* Up out of the top of whichever pane has the focus lands on the
-                 * arrow back, and down comes off it again. */
-                if (list->in_header)
-                {
-                    if (direction > 0) list->in_header = 0;
-                }
-                else if (!list->in_rows)
-                {
-                    if (direction < 0 && !*group) list->in_header = 1;
-                    else if (*group + direction >= 0 && *group + direction < group_count)
-                    {
-                        *group += direction;
-                        break;  /* the section's rows are gathered again next frame */
-                    }
-                }
-                else
-                {
-                    int next = list->selection + direction;
-
-                    while (next >= 0 && next < shown && rows[index[next]].disabled) next += direction;
-                    if (next >= 0 && next < shown) list->selection = next;
-                    else if (direction < 0) list->in_header = 1;
-                }
-            }
-        }
-        if (!ui->running) break;
-        if (previous != list->selection || focus != list->in_rows || header != list->in_header || current_group != *group)
-            ui_sound( ui, LAUNCHER_SOUND_MOVE );
-        if (*group != current_group)
-        {
-            list->selection = list->top = list->started_scroll = 0;
-            list->scroll = 0;
-            deferred = -1;
-            continue;
-        }
-        settled = deferred >= 0 ? scroll_to( ui, list, deferred_scroll, SDL_GetTicks() ) :
-                  scroll_list( ui, list, shown, visible, SET_ROW_H, SDL_GetTicks() );
-        scroll = (int)lroundf( list->scroll );
-        row = rows + index[list->selection];
-
-        ui_background( ui );
-        ui_gradient( ui, 0, 0, ui->width, ui->height, (SDL_Color){ 3, 6, 10, 156 },
-                     (SDL_Color){ 3, 6, 10, 20 }, 1 );
-        ui->back_focused = list->in_header;
-        ui_header_back( ui, title, context );
-        ui->back_focused = 0;
-        /* The rows reach the margin the battery's reading ends at, as the
-         * header's own content does. */
-        controls_right = ui->width - UI_HEADER_MARGIN;
-        row_w = controls_right - SET_ROW_X;
-        controls_right -= ROW_PADDING;
-
-        /* The sections. The one in focus is framed; the rest are their name and
-         * nothing else. */
-        for (i = 0; i < group_count; i++)
-        {
-            int y = LIST_TOP + i * SET_GROUP_H;
-            int text_y = y + (SET_GROUP_H - TTF_FontHeight( ui->normal )) / 2;
-
-            /* Only what has the focus is framed, so there is one highlight on
-             * the screen and it is plain which arrows do what. */
-            if (i == *group && !list->in_rows && !list->in_header)
-                ui_animated_border( ui, SET_SIDEBAR_X, y + 2, SET_SIDEBAR_W, SET_GROUP_H - 8, 12, 2,
-                                    UI_FOCUS_DIM, UI_FOCUS_LIT );
-            ui_text_fit( ui, ui->normal, SET_SIDEBAR_X + SET_SIDEBAR_PAD, text_y,
-                         SET_SIDEBAR_W - 2 * SET_SIDEBAR_PAD, groups[i],
-                         i == *group ? ui->value : ui->dim, i == *group );
-        }
-
-        clip = (SDL_Rect){ SET_ROW_X - 2, LIST_TOP - 2, row_w + 4, visible * SET_ROW_H + 4 };
-        SDL_RenderSetClipRect( ui->renderer, &clip );
-        first = scroll / SET_ROW_H;
-        end = (scroll + visible * SET_ROW_H + SET_ROW_H - 1) / SET_ROW_H;
-        for (i = first; i < shown && i < end; i++)
-        {
-            const struct ui_row *r = rows + index[i];
-            int box_y = LIST_TOP + i * SET_ROW_H - scroll + 4, box_h = SET_ROW_H - 10;
-            int current = i == list->selection, middle = box_y + box_h / 2;
-            int control_w = r->kind == UI_ROW_SWITCH ? 92 :
-                            r->kind == UI_ROW_INFO ? 0 : 44 + (r->download ? 28 : 0);
-            int value_w = r->value[0] ? ui_text_width( ui, ui->small, r->value ) : 0;
-            int label_w, right, label_h, help_lines, block_h, text_y;
-            SDL_Color color = r->disabled ? ui->dim : r->destructive ? ui->danger : current ? ui->value : ui->text;
-
-            if (value_w > row_w / 3) value_w = row_w / 3;
-            control_w += value_w ? value_w + 18 : 0;
-            label_w = controls_right - ROW_PADDING - SET_ROW_X - control_w;
-            right = controls_right;
-            any_adjustable |= r->adjustable && !r->disabled;
-
-            /* Nothing is filled: the row in focus is outlined, and held for
-             * changing it is outlined brighter, so it is plain that left and
-             * right now change it rather than move away from it. */
-            /* Held for changing, the ribbon thickens: the same light, plainly
-             * around something the arrows now act on. */
-            if (current && list->in_rows && !list->in_header)
-                ui_animated_border( ui, SET_ROW_X, box_y, row_w, box_h, 12, list->editing ? 4 : 2,
-                                    UI_FOCUS_DIM, UI_FOCUS_LIT );
-
-            /* The name and the line under it are one block, standing in the
-             * middle of the row however many lines the second one takes. */
-            label_h = TTF_FontHeight( ui->normal );
-            help_lines = r->help ? wrap_text( ui, ui->small, 0, 0, label_w, 2, r->help, ui->dim, 0, 0 ) : 0;
-            block_h = label_h + (help_lines ? 4 + help_lines * (TTF_FontHeight( ui->small ) + 4) - 4 : 0);
-            text_y = box_y + (box_h - block_h) / 2;
-            ui_text_fit( ui, ui->normal, SET_ROW_X + ROW_PADDING, text_y, label_w, r->label, color, current );
-            if (help_lines)
-                ui_text_wrapped( ui, ui->small, SET_ROW_X + ROW_PADDING, text_y + label_h + 4, label_w, 2,
-                                 r->help, ui->dim, 0 );
-            switch (r->kind)
-            {
-            case UI_ROW_SWITCH:
-                ui_switch( ui, right - 56, middle - 15, r->on, current, r->disabled );
-                break;
-            case UI_ROW_VALUE:
-            case UI_ROW_ACTION:
-            case UI_ROW_DROPDOWN:
-            default:
-                if (r->download && !(current && list->editing && r->adjustable))
-                    ui_download_icon( ui, right - 46, middle - 10,
-                                      r->disabled ? ui->dim : current ? ui->value : ui->dim );
-                if (value_w)
-                    ui_text_fit( ui, ui->small, right - 26 - (r->download ? 28 : 0) - value_w,
-                                 middle - TTF_FontHeight( ui->small ) / 2,
-                                 value_w + 4, r->value, ui_value_color( ui, r, current ), current );
-                /* The arrow says the row opens something. A row held for
-                 * changing puts one on either side of the value instead, which
-                 * is what left and right now do. */
-                if (current && list->editing && r->adjustable)
-                {
-                    ui_chevron_dir( ui, right - 42 - value_w, middle - 8, -1, ui->value );
-                    ui_chevron_dir( ui, right - 14, middle - 8, 1, ui->value );
-                }
-                else if (r->kind == UI_ROW_DROPDOWN)
-                {
-                    SDL_Color arrow = r->disabled ? ui->dim : current ? ui->value : ui->dim;
-
-                    if (r->on || (deferred >= 0 && current))
-                        ui_chevron_up( ui, right - 18, middle - 4, arrow );
-                    else ui_chevron_down( ui, right - 18, middle - 4, arrow );
-                }
-                else if (!r->adjustable && r->kind != UI_ROW_INFO)
-                    ui_chevron( ui, right - 14, middle - 8, r->disabled ? ui->dim : current ? ui->value : ui->dim );
-                break;
-            }
-        }
-        SDL_RenderSetClipRect( ui->renderer, NULL );
-        if (shown > visible)
-        {
-            int track_h = visible * SET_ROW_H - 12, thumb = track_h * visible / shown;
-
-            if (thumb < 16) thumb = 16;
-            ui_rounded( ui, SET_ROW_X + row_w + 14, LIST_TOP + 4, 5, track_h, 3, (SDL_Color){ 66, 73, 85, 160 } );
-            ui_rounded( ui, SET_ROW_X + row_w + 14,
-                        LIST_TOP + 4 + (int)((track_h - thumb) * list->scroll / ((shown - visible) * SET_ROW_H)),
-                        5, thumb, 3, ui->selection );
-        }
-        (void)any_adjustable;
-        if (list->in_header)
-        {
-            hints[hint_count++] = (struct ui_hint){ UI_A, "Back" };
-            hints[hint_count++] = (struct ui_hint){ UI_DOWN, "Settings" };
-        }
-        else if (list->editing)
-        {
-            hints[hint_count++] = (struct ui_hint){ UI_LEFT, NULL };
-            hints[hint_count++] = (struct ui_hint){ UI_RIGHT, "Change" };
-            if (can_reset) hints[hint_count++] = (struct ui_hint){ UI_Y, "Default" };
-            hints[hint_count++] = (struct ui_hint){ UI_A, "Done" };
-        }
-        else if (list->in_rows)
-        {
-            hints[hint_count++] = (struct ui_hint){ UI_LEFT, "Sections" };
-            if (!row->disabled)
-                hints[hint_count++] = (struct ui_hint){ UI_A, row->kind == UI_ROW_SWITCH ? "Turn over" :
-                                                             row->adjustable ? "Change" : "Choose" };
-            hints[hint_count++] = (struct ui_hint){ UI_B, "Back" };
-        }
-        else
-        {
-            hints[hint_count++] = (struct ui_hint){ UI_RIGHT, "Settings" };
-            hints[hint_count++] = (struct ui_hint){ UI_B, "Back" };
-        }
-        ui_hints_right( ui, hints, hint_count, ui->width - 34, ui->height - 34 );
-        if (ui->footer_mark) ui->footer_mark( ui->header_status_data );
-        ui_fade( ui );
-        ui_present( ui );
-        if (deferred >= 0 && settled) return action_result( ui, deferred );
-        ui_wait( ui );
-    }
-    return UI_ACTION_QUIT;
 }

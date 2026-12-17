@@ -26,6 +26,7 @@ _Static_assert( NX_PAD_A == HidNpadButton_A && NX_PAD_B == HidNpadButton_B && NX
  * (wine_nx_pointer_poll in runtime.c), so the program does not get both. */
 u64 wine_nx_xinput_last_poll;
 int wine_nx_xinput_vibration_enabled = 1;
+int wine_nx_xinput_button_layout = 0;  /* 0 = Xbox (positional), 1 = Nintendo (A/B & X/Y swapped), 2 = Swap A/B only */
 
 static pthread_mutex_t pad_mutex = PTHREAD_MUTEX_INITIALIZER;
 /* The floating keyboard (osk.c). */
@@ -68,8 +69,22 @@ static NTSTATUS nx_xinput_get_state_unix( void *args )
     if (padIsConnected( &pad ))
     {
         HidAnalogStickState left = padGetStickPos( &pad, 0 ), right = padGetStickPos( &pad, 1 );
+        u64 raw_buttons = padGetButtons( &pad );
 
-        nx_xinput_map( padGetButtons( &pad ), left.x, left.y, right.x, right.y, &gamepad );
+        if (wine_nx_xinput_button_layout == 1 || wine_nx_xinput_button_layout == 2)
+        {
+            u64 swapped = raw_buttons & ~(NX_PAD_A | NX_PAD_B);
+            if (raw_buttons & NX_PAD_A) swapped |= NX_PAD_B;
+            if (raw_buttons & NX_PAD_B) swapped |= NX_PAD_A;
+            if (wine_nx_xinput_button_layout == 1)
+            {
+                swapped &= ~(NX_PAD_X | NX_PAD_Y);
+                if (raw_buttons & NX_PAD_X) swapped |= NX_PAD_Y;
+                if (raw_buttons & NX_PAD_Y) swapped |= NX_PAD_X;
+            }
+            raw_buttons = swapped;
+        }
+        nx_xinput_map( raw_buttons, left.x, left.y, right.x, right.y, &gamepad );
         /* The floating keyboard has the controller while it is up (osk.c). */
         if (wine_nx_osk_visible()) memset( &gamepad, 0, sizeof(gamepad) );
         if (memcmp( &gamepad, &last_gamepad, sizeof(gamepad) ))

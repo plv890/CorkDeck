@@ -479,10 +479,17 @@ static inline void launcher_settings_read( const struct launcher_kv *kv, struct 
     }
 }
 
-/* Store settings, leaving out what matches the global settings. */
+/* Store settings, leaving out what matches the global settings. A line for a
+ * setting the general settings can also give is touched only when its value
+ * changes: "cpu=fex" says this program keeps FEX whatever the general choice is,
+ * and rewriting the file for its title must not take that away. */
 static inline int launcher_settings_write( struct launcher_kv *kv, const struct launcher_settings *settings )
 {
     static const char *states[] = { NULL, "0", "1" };
+    struct launcher_settings now;
+
+    launcher_settings_read( kv, &now );
+#define LAUNCHER_SAME( field ) (now.field == settings->field)
 
     if (settings->d3d < LAUNCHER_D3D_WINE || settings->d3d > LAUNCHER_D3D_DXVK_VKD3D ||
         settings->dxvk_hud < 0 || settings->dxvk_hud >= LAUNCHER_HUD_COUNT ||
@@ -495,9 +502,9 @@ static inline int launcher_settings_write( struct launcher_kv *kv, const struct 
            launcher_kv_set( kv, "hidden", settings->hidden ? "1" : NULL ) &&
            launcher_kv_set( kv, "verbose", states[settings->verbose + 1] ) &&
            launcher_kv_set( kv, "profile", states[settings->profile + 1] ) &&
-           launcher_kv_set( kv, "sync", settings->fast_sync ? "horizon" : NULL ) &&
-           launcher_kv_set( kv, "cpu", settings->fex ? NULL : "box64" ) &&
-           launcher_kv_set( kv, "four-cores", settings->four_cores ? NULL : "0" ) &&
+           (LAUNCHER_SAME( fast_sync ) || launcher_kv_set( kv, "sync", settings->fast_sync ? "horizon" : NULL )) &&
+           (LAUNCHER_SAME( fex ) || launcher_kv_set( kv, "cpu", settings->fex ? NULL : "box64" )) &&
+           (LAUNCHER_SAME( four_cores ) || launcher_kv_set( kv, "four-cores", settings->four_cores ? NULL : "0" )) &&
            launcher_kv_set( kv, "windows", settings->framebuffer < 0 ? NULL :
                                            settings->framebuffer ? "framebuffer" : "compositor" ) &&
            launcher_kv_set( kv, "d3d9", NULL ) &&
@@ -508,18 +515,20 @@ static inline int launcher_settings_write( struct launcher_kv *kv, const struct 
            launcher_kv_set( kv, "vkd3d-version", settings->vkd3d_version[0] ? settings->vkd3d_version : NULL ) &&
            launcher_kv_set( kv, "dxvk-version", settings->dxvk_version[0] ? settings->dxvk_version : NULL ) &&
            launcher_kv_set( kv, "dxvk-hud", settings->dxvk_hud ? launcher_hud_values[settings->dxvk_hud] : NULL ) &&
-           launcher_kv_set( kv, "frame-limit", settings->frame_limit ?
-                            launcher_frame_limit_labels[settings->frame_limit] : NULL ) &&
-           launcher_kv_set( kv, "vsync", settings->vsync ? NULL : "0" ) &&
-           launcher_kv_set( kv, "lsfg", settings->lsfg_enabled ? "1" : NULL ) &&
-           launcher_kv_set( kv, "lsfg-performance", settings->lsfg_performance ? NULL : "0" ) &&
-           launcher_kv_set( kv, "lsfg-flow", settings->lsfg_flow == 1 ? NULL :
-                            launcher_lsfg_flow_values[settings->lsfg_flow] ) &&
-           launcher_kv_set( kv, "upscaling", settings->upscaling ?
-                            launcher_upscaling_values[settings->upscaling] : NULL ) &&
-           launcher_kv_set( kv, "upscaling-sharpness", settings->upscaling == 1 && settings->upscaling_sharpness != 2 ?
-                            launcher_sharpness_labels[settings->upscaling_sharpness] : NULL ) &&
+           (LAUNCHER_SAME( frame_limit ) || launcher_kv_set( kv, "frame-limit", settings->frame_limit ?
+                            launcher_frame_limit_labels[settings->frame_limit] : NULL )) &&
+           (LAUNCHER_SAME( vsync ) || launcher_kv_set( kv, "vsync", settings->vsync ? NULL : "0" )) &&
+           (LAUNCHER_SAME( lsfg_enabled ) || launcher_kv_set( kv, "lsfg", settings->lsfg_enabled ? "1" : NULL )) &&
+           (LAUNCHER_SAME( lsfg_performance ) || launcher_kv_set( kv, "lsfg-performance", settings->lsfg_performance ? NULL : "0" )) &&
+           (LAUNCHER_SAME( lsfg_flow ) || launcher_kv_set( kv, "lsfg-flow", settings->lsfg_flow == 1 ? NULL :
+                            launcher_lsfg_flow_values[settings->lsfg_flow] )) &&
+           (LAUNCHER_SAME( upscaling ) || launcher_kv_set( kv, "upscaling", settings->upscaling ?
+                            launcher_upscaling_values[settings->upscaling] : NULL )) &&
+           ((LAUNCHER_SAME( upscaling ) && LAUNCHER_SAME( upscaling_sharpness )) ||
+            launcher_kv_set( kv, "upscaling-sharpness", settings->upscaling == 1 && settings->upscaling_sharpness != 2 ?
+                            launcher_sharpness_labels[settings->upscaling_sharpness] : NULL )) &&
            launcher_kv_set( kv, "own-controls", states[settings->own_controls + 1] );
+#undef LAUNCHER_SAME
 }
 
 /* Steam engine: whether a program gets Valve's client engine. The program's

@@ -286,6 +286,8 @@ authenticated:
           } else {
             view.windows = app.windows;
             strcpy(view.installscript,app.installscript);
+            strcpy(view.capsule,app.capsule);
+            strcpy(view.hero,app.hero);
             view.language_missing = app.language_missing;
             view.english_available = app.english_available;
             view.available_languages = app.available_languages;

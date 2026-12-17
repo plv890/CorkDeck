@@ -88,8 +88,7 @@ int launcher_swap_prepare( struct ui *ui, const char *directory, unsigned int me
         if (ui->snapshot) SDL_RenderCopy( ui->renderer, ui->snapshot, NULL, NULL );
         else ui_background( ui );
         ui_fill( ui, 0, 0, ui->width, ui->height, (SDL_Color){ 4, 7, 11, 205 } );
-        ui_rounded( ui, x, y, width, height, 22, ui->panel );
-        ui_outline( ui, x, y, width, height, 22, 1, ui->dim );
+        ui_sheet( ui, x, y, width, height );
         ui_text( ui, ui->normal, x + 32, y + 28, "Preparing SD swap", ui->value );
         ui_text( ui, ui->small, x + 32, y + 76,
                  SDL_AtomicGet( &job.cancel ) ? "Stopping safely..." : phase, ui->text );

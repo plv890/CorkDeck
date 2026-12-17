@@ -128,7 +128,7 @@ static const struct app_setting_def defs[APP_SET_COUNT] =
         EN_RU( "Costs a little drawing time, and switches off DXVK's descriptor buffers while it is shown.",
                "Немного расходует время отрисовки и отключает descriptor buffers в DXVK, пока показан." ) },
 
-    [APP_SET_FRAME_LIMIT] = { APP_SET_FRAME_LIMIT, APP_GROUP_GRAPHICS, APP_TYPE_CHOICE, "frame-limit", NULL, NULL, 0, NULL, 0, 8,
+    [APP_SET_FRAME_LIMIT] = { APP_SET_FRAME_LIMIT, APP_GROUP_GRAPHICS, APP_TYPE_CHOICE, "frame-limit", NULL, "frame-limit", 0, NULL, 0, 8,
         { { NULL, "Off", EN_RU( "Off", "Выкл" ) }, { "30", NULL, EN_RU( "30", "30" ) },
           { "40", NULL, EN_RU( "40", "40" ) }, { "45", NULL, EN_RU( "45", "45" ) },
           { "60", NULL, EN_RU( "60", "60" ) }, { "75", NULL, EN_RU( "75", "75" ) },
@@ -141,7 +141,7 @@ static const struct app_setting_def defs[APP_SET_COUNT] =
         EN_RU( "A limit below what the console manages gives an even frame time and less heat.",
                "Ограничение ниже возможностей консоли даёт ровное время кадра и меньший нагрев." ) },
 
-    [APP_SET_VSYNC] = { APP_SET_VSYNC, APP_GROUP_GRAPHICS, APP_TYPE_SWITCH, "vsync", NULL, NULL, 0, NULL, 1, 2, OFF_ON,
+    [APP_SET_VSYNC] = { APP_SET_VSYNC, APP_GROUP_GRAPHICS, APP_TYPE_SWITCH, "vsync", NULL, "vsync", 0, NULL, 1, 2, OFF_ON,
         EN_RU( "VSync", "Вертикальная синхронизация" ),
         EN_RU( "Shows each frame in step with the screen's refresh.",
                "Показывает каждый кадр в такт обновлению экрана." ),
@@ -157,7 +157,7 @@ static const struct app_setting_def defs[APP_SET_COUNT] =
         EN_RU( "Off hides d3d10 DLLs so dual-mode launchers start the DirectX 9 version instead.",
                "Выключено — скрывает d3d10 DLL, чтобы лаунчер игры запускал версию DirectX 9." ) },
 
-    [APP_SET_UPSCALING] = { APP_SET_UPSCALING, APP_GROUP_GRAPHICS, APP_TYPE_CHOICE, "upscaling", "upscale", NULL, 0, NULL, 0, 3,
+    [APP_SET_UPSCALING] = { APP_SET_UPSCALING, APP_GROUP_GRAPHICS, APP_TYPE_CHOICE, "upscaling", "upscale", "upscaling", 0, NULL, 0, 3,
         { { NULL, "off", EN_RU( "Off (bilinear)", "Выкл (билинейное)" ) },
           { "fsr", "1", EN_RU( "FSR 1.0", "FSR 1.0" ) },
           { "integer", "2", EN_RU( "Integer", "Целочисленное" ) } },
@@ -170,7 +170,7 @@ static const struct app_setting_def defs[APP_SET_COUNT] =
         EN_RU( "FSR takes some GPU time each frame. Integer leaves wider black bars.",
                "FSR расходует часть времени GPU на каждом кадре. Целочисленное оставляет более широкие чёрные поля." ) },
 
-    [APP_SET_SHARPNESS] = { APP_SET_SHARPNESS, APP_GROUP_GRAPHICS, APP_TYPE_CHOICE, "upscaling-sharpness", "sharpness", NULL, 0, NULL, 2, 6,
+    [APP_SET_SHARPNESS] = { APP_SET_SHARPNESS, APP_GROUP_GRAPHICS, APP_TYPE_CHOICE, "upscaling-sharpness", "sharpness", "upscaling-sharpness", 0, NULL, 2, 6,
         { { "0%", NULL, EN_RU( "0%", "0%" ) }, { "20%", NULL, EN_RU( "20%", "20%" ) },
           { "40%", NULL, EN_RU( "40%", "40%" ) }, { "60%", NULL, EN_RU( "60%", "60%" ) },
           { "80%", NULL, EN_RU( "80%", "80%" ) }, { "100%", NULL, EN_RU( "100%", "100%" ) } },
@@ -179,7 +179,7 @@ static const struct app_setting_def defs[APP_SET_COUNT] =
                "Насколько сильно второй проход FSR повышает резкость увеличенного изображения." ),
         { NULL, NULL } },
 
-    [APP_SET_LSFG] = { APP_SET_LSFG, APP_GROUP_GRAPHICS, APP_TYPE_SWITCH, "lsfg", NULL, NULL, 0, NULL, 0, 2, OFF_ON,
+    [APP_SET_LSFG] = { APP_SET_LSFG, APP_GROUP_GRAPHICS, APP_TYPE_SWITCH, "lsfg", NULL, "lsfg", 0, NULL, 0, 2, OFF_ON,
         EN_RU( "Frame generation (LSFG-VK, 2x)", "Генерация кадров (LSFG-VK, 2x)" ),
         EN_RU( "Draws one made-up frame between each two real ones, for Vulkan, DXVK and VKD3D. It needs "
                "your own Lossless.dll in switch/wine/lsfg.",
@@ -190,13 +190,13 @@ static const struct app_setting_def defs[APP_SET_COUNT] =
                "Движение выглядит плавнее, но отклик программы не ускоряется, ввод запаздывает примерно "
                "на кадр, расходуются время GPU и память. Не лекарство от низкой частоты кадров." ) },
 
-    [APP_SET_LSFG_PERFORMANCE] = { APP_SET_LSFG_PERFORMANCE, APP_GROUP_GRAPHICS, APP_TYPE_SWITCH, "lsfg-performance", NULL, NULL, 0, NULL, 1, 2, OFF_ON,
+    [APP_SET_LSFG_PERFORMANCE] = { APP_SET_LSFG_PERFORMANCE, APP_GROUP_GRAPHICS, APP_TYPE_SWITCH, "lsfg-performance", NULL, "lsfg-performance", 0, NULL, 1, 2, OFF_ON,
         EN_RU( "Frame generation: performance mode", "Генерация кадров: режим производительности" ),
         EN_RU( "Uses the cheaper of LSFG's two paths.", "Использует более дешёвый из двух путей LSFG." ),
         EN_RU( "Off gives the quality path, which takes more GPU time.",
                "Выключение включает путь качества, он требует больше времени GPU." ) },
 
-    [APP_SET_LSFG_FLOW] = { APP_SET_LSFG_FLOW, APP_GROUP_GRAPHICS, APP_TYPE_CHOICE, "lsfg-flow", NULL, NULL, 0, NULL, 1, 3,
+    [APP_SET_LSFG_FLOW] = { APP_SET_LSFG_FLOW, APP_GROUP_GRAPHICS, APP_TYPE_CHOICE, "lsfg-flow", NULL, "lsfg-flow", 0, NULL, 1, 3,
         { { "0.125", NULL, EN_RU( "12.5%", "12,5%" ) }, { "0.25", NULL, EN_RU( "25%", "25%" ) },
           { "0.5", NULL, EN_RU( "50%", "50%" ) } },
         EN_RU( "Frame generation: motion resolution", "Генерация кадров: разрешение оценки движения" ),
@@ -205,8 +205,8 @@ static const struct app_setting_def defs[APP_SET_COUNT] =
         EN_RU( "Lower values take less GPU time and memory and estimate motion more roughly.",
                "Меньшие значения требуют меньше времени GPU и памяти, но оценивают движение грубее." ) },
 
-    [APP_SET_TRANSLATOR] = { APP_SET_TRANSLATOR, APP_GROUP_TRANSLATION, APP_TYPE_CHOICE, "cpu", NULL, NULL, 0, NULL, 1, 2,
-        { { "box64", NULL, EN_RU( "Box64", "Box64" ) }, { NULL, NULL, EN_RU( "FEX", "FEX" ) } },
+    [APP_SET_TRANSLATOR] = { APP_SET_TRANSLATOR, APP_GROUP_TRANSLATION, APP_TYPE_CHOICE, "cpu", NULL, "cpu-translator", 0, NULL, 1, 2,
+        { { "box64", NULL, EN_RU( "Box64", "Box64" ) }, { NULL, "fex", EN_RU( "FEX", "FEX" ) } },
         EN_RU( "Processor translator", "Транслятор процессора" ),
         EN_RU( "What turns the program's x86 instructions into the console's ARM64 ones. FEX is the main "
                "one; Box64 is the alternative where it is supported.",
@@ -215,7 +215,7 @@ static const struct app_setting_def defs[APP_SET_COUNT] =
         EN_RU( "Speed and compatibility differ from program to program; neither is faster everywhere.",
                "Скорость и совместимость различаются от программы к программе; ни один не быстрее везде." ) },
 
-    [APP_SET_FOUR_CORES] = { APP_SET_FOUR_CORES, APP_GROUP_TRANSLATION, APP_TYPE_SWITCH, "four-cores", NULL, NULL, 0, NULL, 1, 2, OFF_ON,
+    [APP_SET_FOUR_CORES] = { APP_SET_FOUR_CORES, APP_GROUP_TRANSLATION, APP_TYPE_SWITCH, "four-cores", NULL, "four-cores", 0, NULL, 1, 2, OFF_ON,
         EN_RU( "Fourth core", "Четвёртое ядро" ),
         EN_RU( "Lets the program's helper threads use core 3, which the console otherwise keeps for the system.",
                "Разрешает вспомогательным потокам программы использовать ядро 3, которое консоль обычно "
@@ -225,8 +225,8 @@ static const struct app_setting_def defs[APP_SET_COUNT] =
                "Обычно помогает программам с несколькими занятыми потоками. На этом ядре работает и система, "
                "поэтому выигрыш не гарантирован." ) },
 
-    [APP_SET_SYNC] = { APP_SET_SYNC, APP_GROUP_TRANSLATION, APP_TYPE_CHOICE, "sync", NULL, NULL, 0, NULL, 0, 2,
-        { { NULL, NULL, EN_RU( "Standard", "Стандартная" ) }, { "horizon", NULL, EN_RU( "Horizon", "Horizon" ) } },
+    [APP_SET_SYNC] = { APP_SET_SYNC, APP_GROUP_TRANSLATION, APP_TYPE_CHOICE, "sync", NULL, "thread-sync", 0, NULL, 0, 2,
+        { { NULL, "standard", EN_RU( "Standard", "Стандартная" ) }, { "horizon", NULL, EN_RU( "Horizon", "Horizon" ) } },
         EN_RU( "Thread synchronisation", "Синхронизация потоков" ),
         EN_RU( "How the program's threads wait for each other. Standard asks the built-in Wine server; "
                "Horizon waits directly on the console's own objects.",
@@ -337,6 +337,38 @@ static const struct app_setting_def defs[APP_SET_COUNT] =
                "Глобально лучше оставить Стандартный; включайте отдельно для старых игр при двойных "
                "нажатиях (Только XInput) или сломанных стиках/курках (Старый DirectInput)." ) },
 
+    [APP_SET_BUTTON_LAYOUT] = { APP_SET_BUTTON_LAYOUT, APP_GROUP_INPUT, APP_TYPE_CHOICE, "button-layout", NULL, "button-layout", 0, NULL, 0, 3,
+        { { "xbox", NULL, EN_RU( "Xbox (by position)", "Xbox (по расположению)" ) },
+          { "nintendo", "abxy", EN_RU( "Nintendo (A=A, B=B, X=X, Y=Y)", "Nintendo (по буквам: A=A, B=B)" ) },
+          { "swap-ab", "ab", EN_RU( "Swap A and B only", "Поменять только A и B" ) } },
+        EN_RU( "Button layout (ABXY)", "Раскладка кнопок ABXY" ),
+        EN_RU( "Maps the Switch face buttons in games (XInput and DirectInput). Xbox matches physical "
+               "positions (bottom B = A, right A = B). Nintendo matches button labels (A = A, B = B, X = X, Y = Y).",
+               "Как кнопки Switch передаются в игры (XInput и DirectInput). Xbox — по физическому "
+               "расположению (нижняя B = A, правая A = B). Nintendo — по буквам на кнопках (A=A, B=B, X=X, Y=Y)." ),
+        EN_RU( "Applies to games only; CorkDeck's own interface always uses Nintendo layout.",
+               "Действует только в играх; сама оболочка CorkDeck всегда использует раскладку Nintendo." ) },
+
+    [APP_SET_MOUSE_SENSITIVITY] = { APP_SET_MOUSE_SENSITIVITY, APP_GROUP_INPUT, APP_TYPE_CHOICE,
+        "mouse-sensitivity", NULL, "mouse-sensitivity", 0, NULL, 3, 12,
+        { { "25", NULL, EN_RU( "25%", "25%" ) },
+          { "50", NULL, EN_RU( "50%", "50%" ) },
+          { "75", NULL, EN_RU( "75%", "75%" ) },
+          { "100", NULL, EN_RU( "100%", "100%" ) },
+          { "125", NULL, EN_RU( "125%", "125%" ) },
+          { "150", NULL, EN_RU( "150%", "150%" ) },
+          { "175", NULL, EN_RU( "175%", "175%" ) },
+          { "200", NULL, EN_RU( "200%", "200%" ) },
+          { "225", NULL, EN_RU( "225%", "225%" ) },
+          { "250", NULL, EN_RU( "250%", "250%" ) },
+          { "275", NULL, EN_RU( "275%", "275%" ) },
+          { "300", NULL, EN_RU( "300%", "300%" ) } },
+        EN_RU( "Mouse sensitivity", "Чувствительность мыши" ),
+        EN_RU( "Adjust how fast the stick moves the mouse in games. 100% is the original speed.",
+               "Скорость движения мыши при управлении стиком в играх. 100% — исходная скорость." ),
+        EN_RU( "Does not affect touch or native gamepad controls.",
+               "Не влияет на сенсорный экран и обычное управление геймпадом." ) },
+
     [APP_SET_MOUSE_CURSOR] = { APP_SET_MOUSE_CURSOR, APP_GROUP_INPUT, APP_TYPE_CHOICE, "mouse-cursor", NULL, "mouse-cursor", 0, NULL, 0, 3,
         { { "auto", NULL, EN_RU( "Automatic", "Авто" ) },
           { "show", "on", EN_RU( "Always show", "Всегда показывать" ) },
@@ -353,9 +385,9 @@ static const struct app_setting_def defs[APP_SET_COUNT] =
 
     [APP_SET_DEVELOPER] = { APP_SET_DEVELOPER, APP_GROUP_DIAGNOSTICS, APP_TYPE_SWITCH, NULL, NULL, "developer-mode", 0, NULL, 0, 2, OFF_ON,
         EN_RU( "Developer mode", "Режим разработчика" ),
-        EN_RU( "All diagnostics behind one switch: the Diagnostics page of the main menu, detailed logs of "
+        EN_RU( "Enables last launch reports here, detailed logs of "
                "programs, counters, traces, the profiler and the status served over Wi-Fi.",
-               "Вся диагностика за одним переключателем: раздел «Диагностика» в главном меню, подробные журналы "
+               "Открывает здесь отчёты последнего запуска, подробные журналы "
                "программ, счётчики, трассы, профайлер и раздача состояния по Wi-Fi." ),
         EN_RU( "Off, only failures are written down. On, a program writes logs to the card and may run slower. "
                "Applies from the next start of a program.",
@@ -762,6 +794,27 @@ int app_settings_set_global( struct wine_nx_config *global, enum app_setting id,
     if (!def || !def->global_key || choice < 0 || choice >= def->choice_count) return 0;
     if (def->type == APP_TYPE_SWITCH || def->global_inverted)
         return wine_nx_config_set_bool( global, def->global_key, def->global_inverted ? !choice : choice );
-    snprintf( json, sizeof(json), "\"%s\"", def->choices[choice].value );
+    /* A choice a program's file leaves out has its other spelling here. */
+    snprintf( json, sizeof(json), "\"%s\"", def->choices[choice].value ? def->choices[choice].value
+                                                                         : def->choices[choice].alias );
     return wine_nx_config_set( global, def->global_key, json );
+}
+
+void app_settings_fill_profile( struct launcher_kv *profile, const struct wine_nx_config *global )
+{
+    char word[64];
+    int id;
+
+    for (id = 0; id < APP_SET_COUNT; id++)
+    {
+        const struct app_setting_def *def = &defs[id];
+        const char *value;
+        int choice;
+
+        if (def->type == APP_TYPE_TEXT || !def->profile_key || !def->global_key ||
+            profile_word( profile, def, word, sizeof(word) )) continue;
+        if ((choice = global_choice( global, def )) < 0) continue;
+        value = def->choices[choice].value ? def->choices[choice].value : def->choices[choice].alias;
+        if (value) launcher_kv_set( profile, def->profile_key, value );
+    }
 }

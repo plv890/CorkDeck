@@ -219,16 +219,24 @@ void steam_ui_tick(struct ui *ui,const char *root)
         }
     }
 }
-int steam_ui_library(struct ui *ui,const char *root,int downloads)
-{
-    struct steam_status_view v;struct steam_session_view vault;
-    steam_ui_prepare(root);if(!provider){ui_message(ui,"Steam","Unable to create provider.");return -1;}
-    steam_provider_status(provider,&v);steam_provider_session_status(provider,&vault);
-    if(v.state==STEAM_OFFLINE||v.state==STEAM_ERROR){
-        if(vault.present)session_action(ui,0);
-        else {ui_message(ui,"Steam library","Link your Steam account in Settings > Steam settings > Sign in to Steam.");return -1;}
-    }
-    return steam_library_ui_page(ui,provider,root,&launcher,downloads?2:0);
+const char *steam_ui_download_error(unsigned int e) {
+  switch (e) {
+  case 5: return "The console ran out of memory. Close other programs and continue.";
+  case 1009: case 1015: case 3003: return "This account has no access to the game's files (license or region).";
+  case 3001: case 3002: return "Steam did not give a usable description of the game. Try again later.";
+  case 3004: return "No Steam download server answered over HTTPS. Check the network and continue.";
+  case 3101: return "The SD card could not be written. Check the card.";
+  case 3102: return "Not enough free space on the SD card.";
+  case 3103: return "A downloaded file did not match Steam's checksum. Continue downloads it again.";
+  case 3104: return "The game wants files outside its own folder; that is not installed.";
+  case 3105: return "The game has files of an unsupported kind, or it is installed already.";
+  case 3106: return "The connection to Steam's servers broke. Check Wi-Fi and continue.";
+  case 3107: return "Interrupted. What was checked is kept and is not downloaded again.";
+  case 3110: return "The unfinished download is of another version of the game. Start it over.";
+  case 3111: return "The game has no files in the chosen language. Choose another language on its page.";
+  case 3112: return "Not every unfinished file could be removed. Check the SD card and cancel again.";
+  default: return "Steam stopped with an error; the number is in logs/steam-download.log.";
+  }
 }
 int steam_ui_install_language_picker(struct ui *ui,uint64_t available,char out[32]) {
     struct ui_row rows[32]={0};struct ui_list list={0};
@@ -328,6 +336,12 @@ void steam_ui_settings(struct ui *ui, const char *root) {
     snprintf(rows[7].value, sizeof(rows[7].value), "%s", lan_enabled ? "Enabled" : "Disabled");
     rows[7].help = "Read-only browser view of transfers and runtime/game logs. Trusted LAN only; plain HTTP. Stops when CorkDeck exits.";
     snprintf(rows[8].label, sizeof(rows[8].label), "About Steam integration");
+    rows[0].section = "Account and session";
+    rows[3].section = "Downloads";
+    rows[5].section = "Sign out";
+    rows[6].section = "Diagnostics";
+    rows[8].section = "About Steam integration";
+    rows[8].help = "Steam account, library and download support in CorkDeck.";
     if (!developer) rows[6] = rows[8];
     action = ui_list_run(ui, &list, "Steam settings",
                          "Account and session / Downloads", rows, developer ? 9 : 7, 0);
@@ -443,7 +457,7 @@ static int diagnostic(const char *root,const struct steam_status_view *v)
 /* A field of the sign-in form: its name over a panel, lit round when in focus. */
 static void form_field(struct ui *ui,int y,const char *label,const char *value,int selected,int filled)
 {
-    SDL_Color blue={26,159,255,255},field={33,44,58,255};
+    SDL_Color blue=UI_ACCENT,field=UI_HOVER;
     ui_text(ui,ui->small,108,y,label,ui->dim);
     ui_rounded(ui,104,y+30,530,56,6,field);
     if(selected)ui_outline(ui,101,y+27,536,62,8,3,blue);
@@ -455,7 +469,7 @@ void steam_ui_open(struct ui *ui,const char *root)
     char account[128]={0},password[256]={0},challenge[512]={0},last[512]={0};
     uint8_t qr[qrcodegen_BUFFER_LEN_FOR_VERSION(12)]={0},temp[qrcodegen_BUFFER_LEN_FOR_VERSION(12)]={0};
     int saved=1,selected=3,valid_qr=0;
-    SDL_Color blue={26,159,255,255},panel={24,33,44,255},white={255,255,255,255},black={0,0,0,255};
+    SDL_Color blue=UI_ACCENT,panel=UI_RAIL,white={255,255,255,255},black={0,0,0,255};
     if(!provider)provider=steam_provider_create();
     if(!provider){ui_message(ui,"Steam","Unable to create account provider.");return;}
     if(!steam_provider_set_root(provider,root)){ui_message(ui,"Steam","Invalid installation root.");return;}
@@ -526,7 +540,9 @@ void steam_ui_open(struct ui *ui,const char *root)
         if(view.state!=STEAM_ONLINE){
             int title_h=TTF_FontHeight(ui->normal);
             /* Left: the account's name and password. Right: the code for the phone. */
-            ui_rounded(ui,80,120,590,440,8,panel);
+            ui_fill(ui,0,64,684,502,panel);
+            ui_fill(ui,684,64,ui->width-684,502,UI_CANVAS);
+            ui_fill(ui,0,566,ui->width,96,UI_TILE);
             ui_text(ui,ui->normal,108,144,vault.present?"Unlock saved Steam session (+)":"Sign in to Steam",ui->value);
             ui_text(ui,ui->small,108,144+title_h+8,"With the account's name and password",ui->dim);
             form_field(ui,240,"ACCOUNT NAME",account[0]?account:"Select to enter your Steam login",selected==0,account[0]!=0);
@@ -535,7 +551,7 @@ void steam_ui_open(struct ui *ui,const char *root)
             if(selected==2)ui_outline(ui,101,467,536,62,8,3,white);
             ui_text_centered(ui,ui->normal,104+265,470+(56-title_h)/2,"Sign in",(SDL_Color){4,18,31,255});
 
-            ui_rounded(ui,700,120,500,440,8,panel);
+            ui_fill(ui,684,111,1,414,UI_RULE);
             ui_text(ui,ui->normal,728,144,vault.present?"SAVED STEAM SESSION":"OR SIGN IN WITH QR",ui->value);
             if(valid_qr){
                 int size=qrcodegen_getSize(qr),scale=240/(size+8),span=(size+8)*scale;
@@ -565,7 +581,7 @@ void steam_ui_open(struct ui *ui,const char *root)
         else ui_text_fit(ui,ui->small,104,604,1060,vault.saving?"Encrypting local session...":vault.present?"Encrypted local session saved. + saves/reconnects/unlocks; X deletes it.":"Session is in memory. + saves an encrypted session (automatic or passphrase).",ui->dim,0);
         if(!saved)ui_text(ui,ui->small,104,630,"Could not write logs/steam-diagnostic.log",ui->danger);
         {
-            struct ui_hint hints[]={{UI_A,view.state==STEAM_NEED_GUARD?"Enter Guard code":"Select"},{UI_PLUS,"Save / Unlock"},{UI_X,"Log out"},{UI_B,"Back"}};
+            struct ui_hint hints[]={{UI_PLUS,"Save / Unlock"},{UI_X,"Log out"},{UI_B,"Back"},{UI_A,view.state==STEAM_NEED_GUARD?"Enter Guard code":"Select"}};
             ui_footer(ui,hints,4);
         }
         ui_present(ui);ui_wait(ui);
@@ -600,6 +616,15 @@ int steam_ui_online(void)
     struct steam_status_view v;
     if(!provider)return 0;
     steam_provider_status(provider,&v);return v.state==STEAM_ONLINE;
+}
+int steam_ui_art(uint32_t app,char capsule[96],char hero[96])
+{
+    struct steam_app_view v;
+    if(!provider||!steam_ui_online())return -1;
+    steam_provider_app_status(provider,&v);
+    if(v.app_id==app&&v.state==2){strcpy(capsule,v.capsule);strcpy(hero,v.hero);return 1;}
+    if(v.app_id==app)return v.state==3?-1:0;
+    return steam_provider_inspect(provider,app)?0:-1;
 }
 size_t steam_ui_owned(const char *root,struct steam_game *games,size_t capacity)
 {

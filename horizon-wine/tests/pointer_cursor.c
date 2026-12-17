@@ -30,6 +30,10 @@ static void test_full_tilt_speed_and_axes(void)
     struct pointer_cursor c = cursor_at( 100, 360 );
     int i;
 
+    assert( pointer_cursor_scaled_step( &c, 32767, 0, 20 * MS, 0.25 ) && c.x == 105 );
+    assert( pointer_cursor_scaled_step( &c, 32767, 0, 20 * MS, 3.0 ) && c.x == 165 );
+    c = cursor_at( 100, 360 );
+
     /* One second of full right tilt in 20 ms polls. */
     for (i = 0; i < 50; i++) assert( pointer_cursor_step( &c, 32767, 0, 20 * MS ) );
     assert( fabs( c.x - 1100 ) < 0.001 && c.y == 360 );

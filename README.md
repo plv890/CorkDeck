@@ -6,26 +6,29 @@
 
 ![CorkDeck game library on a Nintendo Switch, with Steam games installed](docs/screenshots/library.jpg)
 
-CorkDeck is a homebrew application that runs Windows games and programs on the Nintendo Switch, directly under the console's own Horizon OS. It puts a controller-friendly game library, Steam sign-in and downloads, per-game settings and launch diagnostics into one interface, in the spirit of the Steam Deck's game mode.
+CorkDeck is an independently developed open-source gaming platform for Nintendo Switch, featuring a native Steam integration, a custom Steam compatibility layer, and a controller-first gaming interface.
+
+Built upon the Autorun (formerly Wine-NX) runtime, CorkDeck extends its Windows compatibility foundation into a PC gaming environment running directly on Horizon OS: a game library, Steam sign-in, downloads and launching, per-game settings, launch diagnostics and built-in updates, all in one interface.
 
 Under the interface are [Wine](https://www.winehq.org), the [FEX](https://github.com/FEX-Emu/FEX) and [Box64](https://github.com/ptitSeb/box64) x86 translators, and the Mesa, [DXVK](https://github.com/doitsujin/dxvk) and [VKD3D-Proton](https://github.com/HansKristian-Work/vkd3d-proton) graphics stack.
 
-> **CorkDeck is a fork of [Autorun](https://github.com/autorunhq/autorun) (formerly Wine-NX).**
-> Everything that makes Windows software run on the Switch at all comes from that project, its author and its contributors. CorkDeck builds a different shell and a Steam workflow on top of their work. Thank you.
+> **Built upon [Autorun](https://github.com/autorunhq/autorun) (formerly Wine-NX).**
+> CorkDeck started as a fork of Autorun. Its Wine port to Horizon OS, by its author and contributors, is the foundation CorkDeck stands on. Thank you. See [Credits](CREDITS.md).
 
 CorkDeck is experimental. Some games run, many do not yet, and performance depends heavily on the game. Please read [what has actually been checked](docs/COMPATIBILITY.md) before you expect a particular title to work.
 
-## CorkDeck 0.5b
+## CorkDeck 0.6
 
-CorkDeck 0.5b is the latest release. Key highlights across the 0.5–0.5b series:
+CorkDeck 0.6 is the latest release. Key highlights across the 0.5–0.6 series:
 
+- **New in 0.6** — updates from inside the app (no more reinstalling by hand), a redesigned controller-first interface with smooth motion, general graphics and translator settings that games only override, and an ABXY layout and stick mouse sensitivity for all games or per game.
 - **Atmosphère 1.12.3 & Horizon-OC 2.6.2 boot patches** (Issue #5) — updated `mesosphere.bin` and loader KIPs for HOS 23.6.0.
 - **Software mouse cursor over OpenGL and Vulkan/DXVK** (Issue #8) — direct OpenGL and DXVK swapchains now draw CorkDeck's mouse arrow over the frame, with a new **Input → Mouse cursor** setting (`Automatic / Always show / Always hide`).
 - **GPU & Steam stability** — NVK GPFIFO submission chunking eliminates `0xd5c` / `VK_ERROR_DEVICE_LOST` hangs; Steam `SocketThread` ~84% CPU busy-spin fixed; on-demand backing for 4.5 GiB+ anonymous `SEC_RESERVE` reservations (Issue #6); fresh-install `cacert.pem` directory fix (Issue #7).
 - **Input & per-title compatibility** — Switch **HD Rumble** (XInput vibration), **Input → Gamepad mode** (`Standard Xbox 360 / XInput only / Legacy DirectInput`), and **Graphics → DirectX 10** toggle.
 - **Signed Steam client runtime** — optional Valve client startup for owned x86 and x64 Steam titles that verify Valve's signature.
 
-See the [0.5b release notes](docs/RELEASE-0.5b.md) for full details and [Compatibility](docs/COMPATIBILITY.md) for verified results and known limits.
+See the [0.6 release notes](docs/RELEASE-0.6.md) for full details and [Compatibility](docs/COMPATIBILITY.md) for verified results and known limits.
 
 ## Screenshots
 
@@ -33,7 +36,7 @@ Unedited captures from a Nintendo Switch running CorkDeck 0.2. The interface com
 
 | | |
 | --- | --- |
-| ![Game page showing dependencies, translator, renderer and the last session](docs/screenshots/game-page.jpg) | ![Per-game settings with the purpose and possible effect of the selected option](docs/screenshots/per-game-settings.jpg) |
+| ![Game page showing dependencies, translator, renderer and the last session](docs/screenshots/game-page.jpg) | ![Per-game controls: button layout, the mouse sensitivity slider, and the description of the selected option below](docs/screenshots/per-game-settings.jpg) |
 | Game page: what the game will run with, and how its last session ended | Per-game settings: every option says what it is for and what it may affect |
 
 ![Fallout 3 (Steam version) at its main menu on a Nintendo Switch, started from CorkDeck 0.2](docs/screenshots/fallout3-on-switch.jpg)
@@ -42,7 +45,7 @@ Fallout 3 (Steam version) at its main menu on a Nintendo Switch, started from Co
 
 ## Download and install
 
-1. Download **`CorkDeck-0.5b.zip`** from [Releases](https://github.com/plv890/CorkDeck/releases/latest). The "Source code" archives on that page are for developers; the installable package is the ZIP named CorkDeck.
+1. Download **`CorkDeck-0.6.zip`** from [Releases](https://github.com/plv890/CorkDeck/releases/latest). The "Source code" archives on that page are for developers; the installable package is the ZIP named CorkDeck.
 2. Extract it and copy the `switch` folder to the root of the SD card.
 3. Open the Homebrew Menu over a game (hold **R** while starting one), start `wine-nx-runtime` and follow First set-up. It adds a CorkDeck entry to the HOME menu and downloads the Windows components.
 
@@ -106,9 +109,9 @@ CorkDeck keeps Autorun's runtime, the part that actually executes Windows code, 
 - A session history per game, with duration and exit code.
 - The logs of the two previous starts are kept.
 
-**Removed:** the application no longer updates itself over the network. A new version is installed by replacing one file.
+**Updates.** Starting with 0.6, CorkDeck downloads stable GitHub releases and prompts you to restart for installation.
 
-CorkDeck is not a drop-in replacement: both projects use the `switch/wine` folder, so install one or the other. See [FORK.md](FORK.md) for the fork point and the release notes for [0.5b](docs/RELEASE-0.5b.md), [0.5a](docs/RELEASE-0.5a.md), [0.5](docs/RELEASE-0.5.md), [0.3](docs/RELEASE-0.3.md) ([0.3b](docs/RELEASE-0.3b.md), [0.3c](docs/RELEASE-0.3c.md), [0.3e](docs/RELEASE-0.3e.md)), and [0.2](docs/RELEASE-0.2.md).
+CorkDeck is not a drop-in replacement: both projects use the `switch/wine` folder, so install one or the other. See [FORK.md](FORK.md) for the fork point and the release notes for [0.6](docs/RELEASE-0.6.md), [0.5b](docs/RELEASE-0.5b.md), [0.5a](docs/RELEASE-0.5a.md), [0.5](docs/RELEASE-0.5.md), [0.3](docs/RELEASE-0.3.md) ([0.3b](docs/RELEASE-0.3b.md), [0.3c](docs/RELEASE-0.3c.md), [0.3e](docs/RELEASE-0.3e.md)), and [0.2](docs/RELEASE-0.2.md).
 
 If something is broken in CorkDeck, please report it [here](https://github.com/plv890/CorkDeck/issues) and not to the Autorun project. They did not write the parts CorkDeck changed.
 

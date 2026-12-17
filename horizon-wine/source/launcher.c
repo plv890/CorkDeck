@@ -27,6 +27,7 @@
 #endif
 
 #include "launcher.h"
+#include "app_update.h"
 #ifdef WINE_NX_HAS_EMBEDDED_LOGO
 #include "forwarder.h"
 #endif
@@ -67,23 +68,15 @@
 #define MAX_FILES      1024
 #define FOOTER_SPACE   38
 
-/* Home and Library's header, laid out after GameHub's at 1280x720. */
-enum shell_tab { SHELL_HOME, SHELL_LIBRARY, SHELL_STEAM, SHELL_DOWNLOADS, SHELL_SETTINGS, SHELL_TABS };
-#define SHELL_Y        UI_HEADER_CENTRE
-#define SHELL_ICON     30
-#define SHELL_MARGIN   UI_HEADER_MARGIN   /* which Home's content keeps too */
-#define SHELL_GAP      44
-/* What the header's pill keeps between its outline and the item inside it. */
-#define SHELL_PADDING  22
+/* The left and right margin the shell's content keeps. */
+#define SHELL_MARGIN   UI_HEADER_MARGIN
+#define SHELL_ICON     30         /* the size the menu's icons are made at */
 
 /* The line of the mark and the hints at the foot of the screen. */
 #define HOME_HINT_Y       (720 - 50)
 
-/* Where the D-pad and stick are: the header or the games. */
-enum zone { ZONE_HEADER, ZONE_CONTENT };
-
 /* The icons drawn from assets/ (launcher_icons.h), made once at the size they are shown. */
-enum symbol { SYMBOL_HOME, SYMBOL_LIBRARY, SYMBOL_STEAM, SYMBOL_DOWNLOADS, SYMBOL_ADD, SYMBOL_SETTINGS, SYMBOL_COUNT };
+enum symbol { SYMBOL_HOME, SYMBOL_LIBRARY, SYMBOL_STEAM, SYMBOL_DOWNLOADS, SYMBOL_ADD, SYMBOL_SETTINGS, SYMBOL_POWER, SYMBOL_DRIVE, SYMBOL_TOOLS, SYMBOL_CHIP, SYMBOL_GRAPH, SYMBOL_DISPLAY, SYMBOL_COUNT };
 
 enum icon_state { ICON_UNKNOWN, ICON_QUEUED, ICON_READY, ICON_MISSING };
 enum art_kind { ART_PORTRAIT, ART_SQUARE, ART_HERO };
@@ -167,16 +160,6 @@ struct launcher
     /* Home's own list: the programs that have been started, most recent first. */
     int history[LAUNCHER_MAX_ENTRIES];
     int history_count, history_selection;
-    /* What the D-pad moves, and which header item it is on. */
-    int zone, header_focus;
-    /* Where the header's pill stands and how wide it is, eased toward the item
-     * in focus so it slides between them instead of jumping. */
-    float pill_x, pill_w;
-    /* How much of each header item's name is out, eased toward 1 for the view
-     * being shown and 0 for the rest, so one name closes as the other opens. */
-    float label_open[SHELL_TABS];
-    /* Where the last frame drew what a tap can hit. */
-    SDL_Rect shell_hits[SHELL_TABS];
     /* The header's clock and battery, read once a second. */
     Uint32 status_read;
     int status, clock_hour, clock_minute, battery, charging;
@@ -1060,21 +1043,9 @@ static void draw_battery( struct ui *ui, int x, int cy, int percent, int chargin
     ui_fill( ui, x + 3, y + 3, level, h - 6, charging ? (SDL_Color){ 124, 222, 146, 255 } : line );
 }
 
-static const char *const shell_labels[SHELL_TABS] = { "Home", "Library", "Steam", "Downloads" };
-
-/* How wide a header item is: its icon, and as much of the name as is out. */
-static int shell_width( struct launcher *l, int tab )
-{
-    int width = 0;
-
-    if (l->symbols[tab]) SDL_QueryTexture( l->symbols[tab], NULL, NULL, &width, NULL );
-    if (shell_labels[tab])
-        width += (int)((12 + ui_text_width( &l->ui, l->ui.normal, shell_labels[tab] )) * l->label_open[tab] + 0.5f);
-    return width;
-}
-
-/* The clock and the battery, at the right of whichever header asks for them.
- * Returns where the left of what it drew is. */
+/* The clock and the battery, at the right of whichever header asks for them,
+ * in the order and colour the shell's top bar has (sh_top): the clock at the
+ * edge, the battery before it. Returns where the left of what it drew is. */
 static int draw_status( struct launcher *l, int right, int cy )
 {
     struct ui *ui = &l->ui;
@@ -1086,20 +1057,21 @@ static int draw_status( struct launcher *l, int right, int cy )
         l->status = launcher_platform_status( &l->clock_hour, &l->clock_minute, &l->battery, &l->charging );
         l->status_read = now ? now : 1;
     }
-    if (l->status & LAUNCHER_STATUS_BATTERY)
-    {
-        snprintf( text, sizeof(text), "%d%%", l->battery );
-        right -= ui_text_width( ui, ui->small, text );
-        ui_text( ui, ui->small, right, cy - TTF_FontHeight( ui->small ) / 2, text, ui->value );
-        right -= 8 + 29;
-        draw_battery( ui, right, cy, l->battery, l->charging );
-        right -= 24;
-    }
     if (l->status & LAUNCHER_STATUS_CLOCK)
     {
         snprintf( text, sizeof(text), "%02d:%02d", l->clock_hour, l->clock_minute );
         right -= ui_text_width( ui, ui->small, text );
-        ui_text( ui, ui->small, right, cy - TTF_FontHeight( ui->small ) / 2, text, ui->value );
+        ui_text( ui, ui->small, right, cy - TTF_FontHeight( ui->small ) / 2, text, ui->dim );
+        right -= 18;
+    }
+    if (l->status & LAUNCHER_STATUS_BATTERY)
+    {
+        snprintf( text, sizeof(text), "%d%%", l->battery );
+        right -= ui_text_width( ui, ui->small, text );
+        ui_text( ui, ui->small, right, cy - TTF_FontHeight( ui->small ) / 2, text, ui->dim );
+        right -= 8;
+        draw_battery( ui, right - 30, cy, l->battery, l->charging );
+        right -= 40;
     }
     return right;
 }
@@ -1110,102 +1082,6 @@ static void header_status( void *data, int right, int y )
     struct launcher *l = data;
 
     l->ui.status_left = draw_status( l, right, y );
-}
-
-/* The header over Home and Library: the current view's icon and name, the other
- * views and Add Game as icons, and Settings, the clock and the battery at the right. */
-static void draw_shell_active( struct launcher *l, int home, int active )
-{
-    static const struct { enum symbol symbol; const char *label; } tabs[] =
-    {
-        [SHELL_HOME] = { SYMBOL_HOME, "Home" },
-        [SHELL_LIBRARY] = { SYMBOL_LIBRARY, "Library" },
-        [SHELL_STEAM] = { SYMBOL_STEAM, "Steam" },
-        [SHELL_DOWNLOADS] = { SYMBOL_DOWNLOADS, "Downloads" },
-    };
-    struct ui *ui = &l->ui;
-    int x = SHELL_MARGIN, right = ui->width - SHELL_MARGIN, i, width;
-
-    ui_gradient( ui, 0, 0, ui->width, 150, (SDL_Color){ 0, 0, 0, 150 }, (SDL_Color){ 0, 0, 0, 0 }, 0 );
-    /* One name closes as the other opens, and everything after them moves with
-     * it: the widths below are measured from where they have got to. */
-    for (i = SHELL_HOME; i < SHELL_TABS; i++)
-    {
-        float target = i == active ? 1.0f : 0.0f;
-        if (i == SHELL_STEAM || i == SHELL_DOWNLOADS) target = 1.0f;
-
-        if (!ui->animations) l->label_open[i] = target;
-        else l->label_open[i] += (target - l->label_open[i]) * 0.22f;
-        if (fabsf( target - l->label_open[i] ) < 0.004f) l->label_open[i] = target;
-    }
-
-    /* The clock and the battery first: Settings stands to the left of whatever
-     * they take, and the pill has to know where that is before it goes there. */
-    ui->status_left = right = draw_status( l, right, SHELL_Y );
-    right -= SHELL_GAP;
-    width = l->symbols[SYMBOL_SETTINGS] ? SHELL_ICON - 4 : 0;
-    right -= width;
-
-    /* Where the pill is going, before anything is drawn over it. */
-    {
-        int target_x = 0, target_w = 0, at = SHELL_MARGIN;
-
-        for (i = SHELL_HOME; i <= SHELL_DOWNLOADS; i++)
-        {
-            int item_w = shell_width( l, i );
-
-            if (l->zone == ZONE_HEADER && l->header_focus == i)
-            {
-                target_x = at - SHELL_PADDING;
-                target_w = item_w + 2 * SHELL_PADDING;
-            }
-            at += item_w + SHELL_GAP;
-        }
-        if (l->zone == ZONE_HEADER && l->header_focus == SHELL_SETTINGS)
-        {
-            target_x = right - SHELL_PADDING;
-            target_w = width + 2 * SHELL_PADDING;
-        }
-        if (!target_w) l->pill_w = 0;      /* focus left the header; it starts again where it returns */
-        else
-        {
-            if (!ui->animations || l->pill_w <= 0)
-            {
-                l->pill_x = target_x;
-                l->pill_w = target_w;
-            }
-            else
-            {
-                l->pill_x += (target_x - l->pill_x) * 0.30f;
-                l->pill_w += (target_w - l->pill_w) * 0.30f;
-            }
-            ui_animated_border( ui, (int)(l->pill_x + 0.5f), SHELL_Y - 24, (int)(l->pill_w + 0.5f), 48,
-                                14, 2, (SDL_Color){ 150, 160, 176, 90 },
-                                (SDL_Color){ 244, 247, 250, 255 } );
-        }
-    }
-    for (i = SHELL_HOME; i <= SHELL_DOWNLOADS; i++)
-    {
-        int focused = l->zone == ZONE_HEADER && l->header_focus == i;
-        float lit = focused ? 1.0f : l->label_open[i];
-        int start = x;
-
-        x += draw_symbol( l, tabs[i].symbol, x, SHELL_Y, 150 + (int)(105 * lit) );
-        if (tabs[i].label && l->label_open[i] > 0.01f)
-        {
-            x += (int)(12 * l->label_open[i] + 0.5f);
-            ui_text_opening( ui, ui->normal, x, SHELL_Y - TTF_FontHeight( ui->normal ) / 2, tabs[i].label,
-                             ui->value, l->label_open[i] );
-            x += (int)(ui_text_width( ui, ui->normal, tabs[i].label ) * l->label_open[i] + 0.5f);
-        }
-        l->shell_hits[i] = (SDL_Rect){ start - SHELL_GAP / 2, 0, x - start + SHELL_GAP, UI_HEADER_HEIGHT };
-        x += SHELL_GAP;
-    }
-
-    draw_symbol( l, SYMBOL_SETTINGS, right, SHELL_Y,
-                 l->zone == ZONE_HEADER && l->header_focus == SHELL_SETTINGS ? 255 : 190 );
-    l->shell_hits[SHELL_SETTINGS] = (SDL_Rect){ right - SHELL_GAP / 2, 0, width + SHELL_GAP, UI_HEADER_HEIGHT };
-    if (home) draw_footprint( l );
 }
 
 static void draw_footprint( struct launcher *l )
@@ -1262,8 +1138,6 @@ static void draw_cover( struct ui *ui, const struct program *p, SDL_Rect rect, i
 
 static int file_browser_pick( struct launcher *l, char *target, size_t size );
 static int steam_register_executable( void *context, const char *path, const char *title );
-static void steam_shell_header( void *context, int section, int focused );
-static int steam_shell_hit( void *context, int x, int y );
 static int steam_launch_prerequisite(void *,const char *);
 static int steam_unregister_directory( void *, const char * );
 static int steam_choose_executable( void *context, char *path, unsigned int size );
@@ -1799,8 +1673,8 @@ static void save_look( struct launcher *l )
 static const struct { const char *name, *by; } credits[] =
 {
     { "CORKDECK", NULL },
-    { "CorkDeck", "Maj0ra'sMask  /  the shell, the settings and this fork" },
-    { "Autorun", "ticoverse.com  /  the project this fork grew from" },
+    { "Maj0ra'sMask", "author  /  design, interface, Steam client, settings and runtime" },
+    { "AI coding agents", "Claude (Anthropic) and ChatGPT Codex (OpenAI)  /  wrote code under the author's direction" },
     { "Manrope", "Mikhail Sharanda and contributors  /  OFL-1.1" },
     { "RUNTIME & TRANSLATION", NULL },
     { "Wine", "WineHQ  /  LGPL-2.1+" },
@@ -1817,11 +1691,22 @@ static const struct { const char *name, *by; } credits[] =
     { "libnx", "switchbrew  /  ISC" },
     { "devkitPro", "devkitA64 and portlibs" },
     { "Atmosphere", "Atmosphere-NX  /  Horizon platform reference" },
+    { "Hekate", "CTCaer  /  GPL-2.0  /  boot entry" },
+    { "Horizon OC", "its authors  /  clock profiles left as they are" },
+    { "libusbhsfs", "DarkMatterCore  /  ISC  /  USB drives" },
+    { "STEAM & NETWORK", NULL },
+    { "curl", "Daniel Stenberg and contributors  /  curl license" },
+    { "Mbed TLS", "Trusted Firmware  /  Apache-2.0" },
+    { "wslay", "Tatsuhiro Tsujikawa  /  MIT" },
+    { "gbe_fork", "Goldberg Emulator authors  /  Steamworks interface headers" },
     { "INTERFACE & LIBRARIES", NULL },
     { "SDL2 & SDL2_ttf", "Sam Lantinga and contributors  /  zlib" },
     { "FreeType", "FreeType Project  /  FTL" },
     { "HarfBuzz", "HarfBuzz authors  /  MIT" },
-    { "libpng, zlib & bzip2", "libpng, zlib and BSD licenses" },
+    { "libjpeg-turbo", "libjpeg-turbo Project  /  BSD and IJG" },
+    { "libpng", "libpng authors  /  libpng license" },
+    { "zlib & minizip", "Jean-loup Gailly, Mark Adler, Gilles Vollant  /  zlib" },
+    { "bzip2 & xz", "Julian Seward; Lasse Collin  /  bzip2 license, 0BSD" },
     { "TOOLS", NULL },
     { "llvm-mingw", "Martin Storsjo  /  Apache-2.0" },
     { "7-Zip", "Igor Pavlov  /  LGPL-2.1" },
@@ -2091,7 +1976,7 @@ static void credits_screen( struct launcher *l )
     struct ui *ui = &l->ui;
     struct ui_input input;
     const SDL_Color background = { 12, 17, 23, 255 }, accent = { 26, 159, 255, 255 };
-    const int logo_width = 320, title_gap = 256, entry_height = 92, section_height = 132;
+    const int logo_width = 160, title_gap = 256, entry_height = 92, section_height = 132;
     int logo_height = 0, width, height, y, end_y = ui->height / 2 - 50 + title_gap;
     int old_hide_overlays = ui->hide_overlays, done = 0, manual = 0;
     Uint32 previous = SDL_GetTicks(), finished = 0;
@@ -2103,7 +1988,7 @@ static void credits_screen( struct launcher *l )
     for (i = 0; i < CREDIT_COUNT; i++)
         end_y += credits[i].by ? entry_height : section_height;
     end_y += ui->height / 2;
-    distance = end_y - (ui->height - logo_height - 100) / 2;
+    distance = end_y - (ui->height - logo_height - 180) / 2;
     ui->hide_overlays = 1;
     ui->footer_count = 0;
     ui_start_screen( ui );
@@ -2185,7 +2070,11 @@ static void credits_screen( struct launcher *l )
                 SDL_RenderCopy( ui->renderer, l->logo, NULL, &rect );
             }
             ui_text_centered( ui, ui->large, ui->width / 2, y + logo_height + 16, "CorkDeck", ui->value );
-            ui_text_centered( ui, ui->normal, ui->width / 2, y + logo_height + 64, "A fork of Autorun (ticoverse.com)", accent );
+            ui_text_centered( ui, ui->normal, ui->width / 2, y + logo_height + 64, "by Maj0ra'sMask", accent );
+            /* Last and apart from the rest: where it all started. */
+            ui_fill( ui, ui->width / 2 - 24, y + logo_height + 124, 48, 2, accent );
+            ui_text_centered( ui, ui->small, ui->width / 2, y + logo_height + 142,
+                              "Thanks to Autorun (ticoverse.com) for the inspiration and the base CorkDeck started from.", ui->dim );
         }
         ui_gradient( ui, 0, 0, ui->width, 80, background, (SDL_Color){ 12, 17, 23, 0 }, 0 );
         ui_gradient( ui, 0, ui->height - 80, ui->width, 80, (SDL_Color){ 12, 17, 23, 0 }, background, 0 );
@@ -2499,24 +2388,6 @@ static int steam_save_title( struct launcher *l, struct program *p, const char *
     load_program_settings( l, p );
     return 1;
 }
-static void steam_shell_header( void *context, int section, int focused )
-{
-    struct launcher *l = context;
-    int zone = l->zone, focus = l->header_focus;
-    l->zone = focused ? ZONE_HEADER : ZONE_CONTENT; l->header_focus = section;
-    draw_shell_active( l, 0, section == SHELL_DOWNLOADS ? SHELL_DOWNLOADS : SHELL_STEAM );
-    l->zone = zone; l->header_focus = focus;
-}
-static int steam_shell_hit( void *context, int x, int y )
-{
-    struct launcher *l = context;
-    SDL_Point point = { x, y };
-    int i;
-    for (i = 0; i < SHELL_TABS; ++i)
-        if (SDL_PointInRect( &point, &l->shell_hits[i] )) return i;
-    return -1;
-}
-
 static int steam_register_executable( void *context, const char *path, const char *title )
 {
     struct launcher *l = context;
@@ -2785,8 +2656,26 @@ int wine_nx_launcher_run( struct wine_nx_launcher_options *options, char *target
                       SDL_GetTicks() - started );
     }
     {
+        static const struct launcher_svg_icon power = { 0, 0, 24, 24,
+            "M11 1h2v11h-2z M7 4l1 2C1 10 4 21 12 21S23 10 16 6l1-2C27 10 22 23 12 23S-3 10 7 4z" };
+        static const struct launcher_svg_icon drive = { 0, 0, 24, 24,
+            "M4 3h16l3 10v8H1v-8z M6 5l-2 7h16l-2-7z M3 14v5h18v-5z M16 16h3v2h-3z" };
+        static const struct launcher_svg_icon tools = { 0, 0, 24, 24,
+            "M21 5c2 5-2 10-7 9L6 22c-3 2-6-1-4-4l8-8c-1-5 4-9 9-7l-5 5 2 2z" };
+        static const struct launcher_svg_icon chip = { 0, 0, 24, 24,
+            "M4 4h16v16H4z M6 6v12h12V6z M9 9h6v6H9z M8 1h2v3H8z M14 1h2v3h-2z M8 20h2v3H8z M14 20h2v3h-2z M1 8h3v2H1z M1 14h3v2H1z M20 8h3v2h-3z M20 14h3v2h-3z" };
+        static const struct launcher_svg_icon graph = { 0, 0, 24, 24,
+            "M1 11h5l3-8 5 15 3-7h6v2h-5l-4 10L9 9l-2 4H1z" };
+        static const struct launcher_svg_icon display = { 0, 0, 24, 24,
+            "M1 3h22v15H1z M3 5v11h18V5z M11 18h2v2h5v2H6v-2h5z" };
         static const struct { const struct launcher_svg_icon *icon; int size; } symbols[SYMBOL_COUNT] =
         {
+            [SYMBOL_POWER] = { &power, 26 },
+            [SYMBOL_DRIVE] = { &drive, 26 },
+            [SYMBOL_TOOLS] = { &tools, 26 },
+            [SYMBOL_CHIP] = { &chip, 26 },
+            [SYMBOL_GRAPH] = { &graph, 26 },
+            [SYMBOL_DISPLAY] = { &display, 26 },
             [SYMBOL_HOME] = { &icon_gamepad_modern, SHELL_ICON },
             [SYMBOL_LIBRARY] = { &icon_grid, SHELL_ICON - 4 },
             [SYMBOL_STEAM] = { &icon_gamepad_modern, SHELL_ICON - 4 },
@@ -2827,13 +2716,31 @@ int wine_nx_launcher_run( struct wine_nx_launcher_options *options, char *target
     l->ui.background_tick = background_tick;
     l->ui.background_data = l;
     {
-        const struct steam_launcher_adapter adapter = { l, steam_register_executable, steam_choose_executable, steam_unregister_directory, steam_shell_header, steam_shell_hit, steam_launch_prerequisite };
+        const struct steam_launcher_adapter adapter = { l, steam_register_executable, steam_choose_executable, steam_unregister_directory, steam_launch_prerequisite };
         steam_ui_set_launcher( &adapter );
         steam_ui_prepare( options->runtime_dir );
     }
     offer_quick_setup( l );
     if (options->launch_error) ui_message( &l->ui, "Game unavailable", options->launch_error );
+#ifdef __SWITCH__
+    SDL_Thread *updater = options->check_updates && l->ui.running ?
+        SDL_CreateThreadWithStackSize( corkdeck_check_update, "CorkDeck update", 512 * 1024, NULL ) : NULL;
+#endif
     ret = l->ui.running ? shell_run( l, target, target_size ) : 0;
+#ifdef __SWITCH__
+    if (updater)
+    {
+        corkdeck_stop_update();
+        SDL_WaitThread( updater, NULL );
+        if (!corkdeck_finish_update( options->update_restart ) && options->update_restart)
+        {
+            options->update_restart = 0;
+            ui_message( &l->ui, "CorkDeck", sh.language == APP_LANG_RU ?
+                        "Не удалось установить обновление. Попробуйте обновить вручную." :
+                        "Update failed. Please update manually." );
+        }
+    }
+#endif
     l->ui.background_tick = NULL;
     launcher_dlls_destroy( l->dlls );
     l->dlls = NULL;

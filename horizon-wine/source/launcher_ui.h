@@ -51,13 +51,21 @@ struct ui_input
 
 #define UI_TEXT_CACHE    192
 #define UI_TEXT_KEY      160
+/* Shared surfaces for the launcher, service screens and modal sheets. */
+#define UI_BAR         (SDL_Color){ 5, 8, 12, 255 }
+#define UI_CANVAS      (SDL_Color){ 14, 20, 27, 255 }
+#define UI_RAIL        (SDL_Color){ 34, 37, 46, 255 }
+#define UI_TILE        (SDL_Color){ 29, 35, 44, 255 }
+#define UI_HOVER       (SDL_Color){ 61, 68, 81, 255 }
+#define UI_RULE        (SDL_Color){ 42, 48, 59, 255 }
+#define UI_ACCENT      (SDL_Color){ 26, 159, 255, 255 }
 #define UI_FOOTER_HINTS  10
 #define UI_NOTES         12
 #define UI_HEADER_HEIGHT 80
 /* Every header keeps these, so the clock and the battery do not move from one
  * screen to the next. */
-#define UI_HEADER_MARGIN 84     /* from the left and right edges */
-#define UI_HEADER_CENTRE 56     /* the centre line of what a header draws */
+#define UI_HEADER_MARGIN 48     /* from the left and right edges */
+#define UI_HEADER_CENTRE 32     /* the centre line of what a header draws */
 #define UI_FOOTER_Y      (720 - 26)
 
 struct ui_hint
@@ -83,7 +91,6 @@ struct ui
     SDL_Renderer *renderer;
     int width, height;
     TTF_Font *small, *normal, *large;
-    SDL_Texture *glow, *sheen;
     /* The frame is drawn into screen and copied out at the end of it, so that a
      * modal can keep the screen it opened over in snapshot and dim it. Either
      * may be NULL, and then a modal simply has no screen behind it. */
@@ -188,7 +195,6 @@ void ui_animated_border( struct ui *ui, int x, int y, int w, int h, int radius, 
 void ui_outline( struct ui *ui, int x, int y, int w, int h, int radius, int thickness, SDL_Color color );
 void ui_fill_circle( struct ui *ui, float cx, float cy, float radius, SDL_Color color );
 void ui_rounded( struct ui *ui, int x, int y, int w, int h, int radius, SDL_Color color );
-void ui_panel( struct ui *ui, int x, int y, int w, int h );
 void ui_background( struct ui *ui );
 /* A rectangle shading from one colour at its top (or, when horizontal, its left) to another. */
 void ui_gradient( struct ui *ui, int x, int y, int w, int h, SDL_Color from, SDL_Color to, int horizontal );
@@ -196,8 +202,9 @@ void ui_gradient( struct ui *ui, int x, int y, int w, int h, SDL_Color from, SDL
  * src is the part of the texture to use, or NULL for all of it. */
 void ui_rounded_texture( struct ui *ui, SDL_Texture *texture, const SDL_Rect *src, SDL_Rect rect, int radius,
                          SDL_Color mod );
-/* White fading to nothing downwards, to stretch over a shape as a sheen. */
-SDL_Texture *ui_sheen( struct ui *ui );
+/* Modal background and two-state control shared by all screens. */
+void ui_sheet( struct ui *ui, int x, int y, int w, int h );
+void ui_toggle( struct ui *ui, int x, int y, int on );
 /* A white icon from an SVG path (launcher_svg.h), size pixels square, to tint with
  * SDL_SetTextureColorMod and SDL_SetTextureAlphaMod; NULL when it cannot be made. */
 SDL_Texture *ui_svg_texture( struct ui *ui, const char *d, float view_x, float view_y, float view_w, float view_h,
@@ -206,9 +213,6 @@ SDL_Texture *ui_svg_texture( struct ui *ui, const char *d, float view_x, float v
 int  ui_text_width( struct ui *ui, TTF_Font *font, const char *text );
 void ui_text( struct ui *ui, TTF_Font *font, int x, int y, const char *text, SDL_Color color );
 void ui_text_centered( struct ui *ui, TTF_Font *font, int cx, int y, const char *text, SDL_Color color );
-/* Text on its way in or out: at open 1 all of it, at 0 none, and between the
- * two revealed from the left and faded, for a label that comes and goes. */
-void ui_text_opening( struct ui *ui, TTF_Font *font, int x, int y, const char *text, SDL_Color color, float open );
 void ui_text_right( struct ui *ui, TTF_Font *font, int right, int y, const char *text, SDL_Color color );
 /* Text cut to max_width with an ellipsis, or, when scroll is set, moving back and forth. */
 void ui_text_fit( struct ui *ui, TTF_Font *font, int x, int y, int max_width, const char *text,
@@ -224,6 +228,28 @@ void ui_footer( struct ui *ui, const struct ui_hint *hints, int count );
 /* The same hints, ending at right on the line through y, and tappable like the footer's. */
 void ui_hints_right( struct ui *ui, const struct ui_hint *hints, int count, int right, int y );
 void ui_fade( struct ui *ui );
+/* Motion. A value moved toward where it should be, at the same pace whatever
+ * the frame rate: dt is the time since it was last moved. */
+float ui_ease( float from, float to, Uint32 dt );
+/* 0 to 1 over ms since start, slowing at the end; 1 at once without animations. */
+float ui_progress( const struct ui *ui, Uint32 start, Uint32 ms );
+/* The focus frame round x, y, w, h. It glides from where it was last drawn,
+ * unless that was on another screen. */
+void ui_focus_ring( struct ui *ui, int x, int y, int w, int h );
+/* The highlight of the row in focus in a list, which glides to it. Drawn over
+ * the row, after it: a lighter band with the accent at its left edge. */
+void ui_focus_glow( struct ui *ui, int x, int y, int w, int h );
+/* One value that glides to target, kept apart by slot: where a highlight drawn
+ * under the rows is. It starts where it is on a new screen or after a pause. */
+enum ui_glide { UI_GLIDE_ROW, UI_GLIDE_SECTION, UI_GLIDE_MENU, UI_GLIDE_DROPDOWN, UI_GLIDE_SCROLL, UI_GLIDE_SIDE,
+                UI_GLIDE_COUNT };
+/* Forget a row highlight asked for by a screen drawn under an overlay. */
+void ui_focus_glow_drop( void );
+float ui_glide( struct ui *ui, enum ui_glide slot, float target );
+/* A page coming in: what is drawn between the two rises from a little below
+ * the top bar and comes out of the page's colour. opened is when the page was. */
+void ui_enter_begin( struct ui *ui, Uint32 opened );
+void ui_enter_end( struct ui *ui, Uint32 opened );
 void ui_toast( struct ui *ui, const char *text, int milliseconds );
 void ui_notice( struct ui *ui, const char *text );
 void ui_draw_toast( struct ui *ui );
@@ -261,11 +287,11 @@ struct ui_row
     int destructive;
     int download;
     const char *help;   /* the line under the label, and what X shows */
-    unsigned char kind; /* enum ui_row_kind, for ui_settings_run */
+    unsigned char kind; /* enum ui_row_kind */
     unsigned char value_tone;
     unsigned char on;   /* UI_ROW_SWITCH: which way it is set */
     unsigned char choices; /* dropdown rows; zero for a live catalog */
-    unsigned char group;/* which section it belongs to */
+    const char *section; /* first row of a service section, NULL on its remaining rows */
 };
 
 struct ui_list
@@ -275,12 +301,9 @@ struct ui_list
     float scroll, scroll_from;
     int scroll_target, started_scroll;
     Uint32 scroll_since;
-    /* ui_settings_run: whether the sections or the rows have the focus, and
-     * whether the row in focus is being changed rather than moved between. */
-    int in_rows;
-    int editing;
     /* Whether the focus has gone up to the arrow back in the header. */
     int in_header;
+    int in_sections;
 };
 
 enum ui_action
@@ -296,18 +319,6 @@ enum ui_action
 enum ui_action ui_list_run( struct ui *ui, struct ui_list *list, const char *title, const char *context,
                             const struct ui_row *rows, int count, int can_reset );
 
-/* Settings, as a section list beside the rows of the section in focus: each row
- * carries its own description, and shows a switch, a value or an arrow.
- *
- * One thing is in focus at a time and the arrows reach all of it: up and down
- * within the sections or the rows, left back to the sections, right into them.
- * A acts -- a switch turns over, a row that opens something opens it, and a row
- * with a value of its own is taken hold of, after which left and right change it
- * and A or B lets go. group selects the section on entry and is left on the one
- * the user ends in. */
-enum ui_action ui_settings_run( struct ui *ui, struct ui_list *list, const char *title, const char *context,
-                                const char *const *groups, int group_count,
-                                const struct ui_row *rows, int count, int can_reset, int *group );
 int ui_settings_dropdown( struct ui *ui, const struct ui_list *anchor,
                           const struct ui_row *rows, int count, int selection );
 int ui_settings_dropdown_live( struct ui *ui, const struct ui_list *anchor, const struct ui_row *rows,

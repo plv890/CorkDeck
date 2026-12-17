@@ -14,6 +14,7 @@
 #include <zstd.h>
 
 #include "dxvk_releases.h"
+#include "app_update.h"
 #include "launcher_settings.h"
 
 extern void wine_nx_runtime_trace( const char *message );
@@ -1112,3 +1113,7 @@ void vkd3d_resolve_version( const char *runtime_dir, unsigned short machine, con
 {
     backend_resolve_version( &vkd3d_backend, runtime_dir, machine, requested, selected );
 }
+
+#ifdef __SWITCH__
+#include "app_update.inc"
+#endif

@@ -87,11 +87,18 @@ static void capture(SDL_Renderer *renderer)
         event.key.keysym.sym=frames<=5?SDLK_DOWN:frames==6?SDLK_RETURN:SDLK_ESCAPE;
         if(frames!=7){SDL_PushEvent(&event);return;}
     }
-    if((mode==2||mode==3)&&++frames<8)return;
     if(mode==7){SDL_Event e={.type=SDL_KEYDOWN};if(frames++<29){e.key.keysym.sym=SDLK_DOWN;SDL_PushEvent(&e);return;}
         e.key.keysym.sym=SDLK_RETURN;SDL_PushEvent(&e);}
-    if(mode==8&&++frames!=2){if(frames>2){SDL_Event e={.type=SDL_KEYDOWN};e.key.keysym.sym=SDLK_ESCAPE;SDL_PushEvent(&e);}return;}
-    if((mode==4||mode>=12)&&++frames<2)return;
+    /* The game page waits for input between frames: a user event brings the
+     * next one, so the cover read in the background is in the picture. */
+    if(mode==8&&++frames!=3){
+        SDL_Event e={.type=frames>3?SDL_KEYDOWN:SDL_USEREVENT};
+        if(frames>3)e.key.keysym.sym=SDLK_ESCAPE;
+        SDL_Delay(100);
+        SDL_PushEvent(&e);
+        return;
+    }
+    if(mode==21&&++frames<2)return;
     SDL_Surface *surface=SDL_CreateRGBSurfaceWithFormat(0,1280,720,32,SDL_PIXELFORMAT_ARGB8888);
     SDL_Event event={0};assert(surface);
     assert(!SDL_RenderReadPixels(renderer,NULL,surface->format->format,surface->pixels,surface->pitch));
@@ -128,7 +135,7 @@ int main(int argc,char **argv)
     font=fopen(argv[1],"rb");assert(font);assert(!fseek(font,0,SEEK_END));length=ftell(font);rewind(font);
     data=malloc((size_t)length);assert(data);assert(fread(data,1,(size_t)length,font)==(size_t)length);fclose(font);
     assert(ui_init(&ui,data,(size_t)length,0));ui_present_hook=capture;
-    if((mode==2||mode==3||mode==8)&&argc==5){
+    if(mode==8&&argc==5){
       char path[768];int game,x,y;unsigned char pixels[256*256*4];
       snprintf(path,sizeof(path),"%s/steam",argv[4]);mkdir(path,0700);
       snprintf(path,sizeof(path),"%s/steam/artwork",argv[4]);mkdir(path,0700);
@@ -161,11 +168,10 @@ int main(int argc,char **argv)
     /* Export and the LAN view are there in developer mode only. */
     else if(mode==5||mode==10||mode==11){steam_ui_set_developer(mode!=5);steam_ui_settings(&ui,argc==5?argv[4]:"/tmp");}
     else if(mode==6)steam_ui_open(&ui,argc==5?argv[4]:"/tmp");
-    else if(mode>=2){struct steam_launcher_adapter adapter={0};SDL_Event event={.type=SDL_KEYDOWN};event.key.keysym.sym=SDLK_r;
-        if(mode==8||mode==18){event.key.keysym.sym=SDLK_RETURN;SDL_PushEvent(&event);}
-        else if(mode>=3)SDL_PushEvent(&event);
-        if(mode==4||(mode>=12&&mode!=18))SDL_PushEvent(&event);
-        steam_library_ui_open(&ui,(struct steam_provider *)&dummy,argc==5?argv[4]:"/tmp",&adapter);}
+    /* A Steam game's page, as the shell's library opens it (steam_ui_game). */
+    else if(mode==8||mode==18){struct steam_launcher_adapter adapter={0};
+        struct steam_game game={.app_id=123,.shared=1,.lender=42};strcpy(game.name,"Synthetic Windows game");
+        steam_library_ui_game(&ui,(struct steam_provider *)&dummy,argc==5?argv[4]:"/tmp",&game,&adapter);}
     else steam_ui_open(&ui,argc==5?argv[4]:"/tmp");
     if(mode==10){char path[768],text[2048];FILE *f;size_t n;
         assert(argc==5);snprintf(path,sizeof(path),"%s/logs/steam-report.log",argv[4]);
@@ -175,7 +181,7 @@ int main(int argc,char **argv)
         assert(!strstr(text,"76561198000000000")&&!strstr(text,"data/example.dat"));
         puts("Steam settings Export diagnostics button saves a checked report without SteamID or paths");}
     if(mode==11){char url[128];assert(lan_log_url(url,sizeof(url)));puts("LAN settings enable button creates a browser URL");}
-    if(mode==18 || mode==19){char language[32];steam_provider_language((struct steam_provider *)&dummy,language);
+    if(mode==18){char language[32];steam_provider_language((struct steam_provider *)&dummy,language);
         assert(install_calls==1&&!strcmp(installed_language,"russian")&&!strcmp(language,"english"));
         puts("Per-game language choice reaches installation without changing global English");}
     lan_log_stop();steam_ui_shutdown();ui_quit(&ui);free(data);return 0;

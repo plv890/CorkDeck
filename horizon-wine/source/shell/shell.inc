@@ -7,7 +7,7 @@
  *
  * One scheme of buttons everywhere: A opens or confirms, B goes back, X is the
  * menu of what is in focus, Y searches, L and R change tab, ZL and ZR page,
- * Plus opens the main menu and Minus the quick panel. Every text is written in
+ * Minus opens the main menu and Plus the quick panel. Every text is written in
  * English and goes through the drawing layer's translation (shell_strings.inc).
  */
 
@@ -25,16 +25,16 @@
 #include "../steam/steam_provider.h"
 #include "shell_strings.inc"
 
-#define SH_BLUE      (SDL_Color){ 26, 159, 255, 255 }
+#define SH_BLUE UI_ACCENT
 #define SH_GREEN     (SDL_Color){ 92, 194, 74, 255 }
 #define SH_GREEN_D   (SDL_Color){ 47, 143, 47, 255 }
 #define SH_AMBER     (SDL_Color){ 224, 166, 60, 255 }
-#define SH_PANEL     (SDL_Color){ 24, 33, 44, 255 }
-#define SH_PANEL2    (SDL_Color){ 33, 44, 58, 255 }
-#define SH_LINE      (SDL_Color){ 44, 58, 75, 255 }
-#define SH_SIDE      (SDL_Color){ 19, 27, 37, 255 }
+#define SH_PANEL UI_TILE
+#define SH_PANEL2 UI_HOVER
+#define SH_LINE UI_RULE
+#define SH_SIDE UI_RAIL
 #define SH_CORK      (SDL_Color){ 199, 154, 98, 255 }
-#define SH_MARGIN    64
+#define SH_MARGIN    48
 #define SH_TOP       72
 /* The account's games that are not installed: an account may hold thousands. */
 #define SH_OWNED     4096
@@ -42,7 +42,7 @@
 
 enum sh_tab { TAB_ALL, TAB_FAVORITES, TAB_INSTALLED, TAB_AVAILABLE, TAB_LOCAL, TAB_CATEGORY, TAB_COUNT };
 enum sh_page { PAGE_HOME, PAGE_LIBRARY, PAGE_DOWNLOADS, PAGE_SETTINGS, PAGE_MAINTENANCE, PAGE_STORAGE,
-               PAGE_DIAGNOSTICS, PAGE_POWER, PAGE_COUNT };
+               PAGE_POWER, PAGE_COUNT };
 enum sh_sort { SORT_TITLE, SORT_RECENT, SORT_ADDED, SORT_TIME, SORT_COUNT };
 
 static struct shell
@@ -80,6 +80,12 @@ static struct shell
      * screen on the way back to the root returns when this is set. */
     int pending;
     char art_portrait[512], art_hero[512];
+    /* Where under apps/<id>/ Steam keeps the two pictures; empty: the plain names. */
+    char art_capsule_path[96], art_hero_path[96];
+    /* The library tab last drawn, and when and which way the shown one changed. */
+    int shown_tab, tab_direction;
+    int at_search;                          /* the search in the top bar has the focus */
+    Uint32 tab_changed;
 } sh;
 
 /***********************************************************************
@@ -161,7 +167,7 @@ static int sh_global_key( struct launcher *l, int button );
 static void sh_focus_ring( struct ui *ui, int x, int y, int w, int h, int radius )
 {
     (void)radius;
-    ui_outline( ui, x - 5, y - 5, w + 10, h + 10, 6, 3, SH_BLUE );
+    ui_focus_ring( ui, x, y, w, h );
 }
 
 static const char *sh_tr( const char *text ) { return shell_translate( text ); }
@@ -466,30 +472,94 @@ static int sh_art_worker( void *unused )
     int got = 0;
 
     (void)unused;
-    snprintf( url, sizeof(url), "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/%u/library_600x900.jpg", sh.art_app );
-    if (!SDL_AtomicGet( &sh.art_stop ) && sh_art_fetch( url, sh.art_portrait )) got |= 1;
-    snprintf( url, sizeof(url), "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/%u/library_hero.jpg", sh.art_app );
-    if (!SDL_AtomicGet( &sh.art_stop ) && sh_art_fetch( url, sh.art_hero )) got |= 2;
+    snprintf( url, sizeof(url), "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/%u/%s", sh.art_app,
+              sh.art_capsule_path[0] ? sh.art_capsule_path : "library_600x900.jpg" );
+    if (sh.art_portrait[0] && !SDL_AtomicGet( &sh.art_stop ) && sh_art_fetch( url, sh.art_portrait )) got |= 1;
+    snprintf( url, sizeof(url), "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/%u/%s", sh.art_app,
+              sh.art_hero_path[0] ? sh.art_hero_path : "library_hero.jpg" );
+    if (sh.art_hero[0] && !SDL_AtomicGet( &sh.art_stop ) && sh_art_fetch( url, sh.art_hero )) got |= 2;
     SDL_AtomicSet( &sh.art_done, got | 4 );
     return 0;
 }
 
-/* Called while a card is drawn: asks for the pictures of a Steam game that has none. */
+/* What the game's Steam marker says of where its pictures are. */
+static void sh_art_marker( struct launcher *l, int index, char capsule[96], char hero[96] )
+{
+    char dir[512], marker[600], line[200];
+    int depth;
+
+    capsule[0] = hero[0] = 0;
+    snprintf( dir, sizeof(dir), "%s", l->programs[index].path );
+    for (depth = 0; depth < 8; depth++)
+    {
+        FILE *f;
+
+        parent_dir( dir );
+        if (is_root( dir )) return;
+        snprintf( marker, sizeof(marker), "%s/autorun-steam-install.ini", dir );
+        if (!(f = fopen( marker, "rb" ))) continue;
+        while (fgets( line, sizeof(line), f ))
+        {
+            line[strcspn( line, "\r\n" )] = 0;
+            if (!strncmp( line, "art-capsule=", 12 ) && strlen( line + 12 ) < 96) strcpy( capsule, line + 12 );
+            if (!strncmp( line, "art-hero=", 9 ) && strlen( line + 9 ) < 96) strcpy( hero, line + 9 );
+        }
+        fclose( f );
+        return;
+    }
+}
+
+/* A path Steam gave for a picture, as it may go into an address. */
+static int sh_art_path_ok( const char *v )
+{
+    for (; *v; v++)
+        if (!((*v >= 'a' && *v <= 'z') || (*v >= 'A' && *v <= 'Z') || (*v >= '0' && *v <= '9') || strchr( "_-./", *v )))
+            return 0;
+    return 1;
+}
+
+/* Called while a game's page is drawn: asks for the pictures of a Steam game
+ * that has none. First where its marker says, or the plain names older games
+ * have; then, for one installed before markers said, where Steam's own record
+ * of the game says, which needs the account signed in. */
 static void sh_art_want( struct launcher *l, int index )
 {
     struct program *p = &l->programs[index];
-    char folder[512];
+    char folder[512], capsule[96], hero[96];
 
     if (launcher_dlls_busy( l->dlls )) return;
-    if (sh.art_thread || (sh.known[index] & 4) || !sh_is_steam( l, index ) || !sh.app_id[index] ||
+    if (sh.art_thread || (sh.known[index] & 8) || !sh_is_steam( l, index ) || !sh.app_id[index] ||
         (p->portrait_art[0] && p->hero_art[0]) || p->missing) return;
-    sh.known[index] |= 4;
+    if (!(sh.known[index] & 4))
+    {
+        sh.known[index] |= 4;
+        sh_art_marker( l, index, capsule, hero );
+        /* Paths from the marker are Steam's own: asking it again would give the same. */
+        if (capsule[0] || hero[0]) sh.known[index] |= 8;
+    }
+    else
+    {
+        int got = steam_ui_art( sh.app_id[index], capsule, hero );
+
+        if (!got) return;   /* Steam is being asked */
+        sh.known[index] |= 8;
+        if (got < 0 || (!capsule[0] && !hero[0])) return;
+        launcher_log( "[ART] app %u: Steam keeps the pictures at %s and %s", sh.app_id[index],
+                      capsule[0] ? capsule : "-", hero[0] ? hero : "-" );
+    }
+    if (!sh_art_path_ok( capsule ) || !sh_art_path_ok( hero )) return;
+    snprintf( sh.art_capsule_path, sizeof(sh.art_capsule_path), "%s", capsule );
+    snprintf( sh.art_hero_path, sizeof(sh.art_hero_path), "%s", hero );
     runtime_file( l, "steam", folder, sizeof(folder) );
     mkdir( folder, 0777 );
     runtime_file( l, "steam/artwork", folder, sizeof(folder) );
     mkdir( folder, 0777 );
-    snprintf( sh.art_portrait, sizeof(sh.art_portrait), "%s/corkdeck-%u-cover.jpg", folder, sh.app_id[index] );
-    snprintf( sh.art_hero, sizeof(sh.art_hero), "%s/corkdeck-%u-hero.jpg", folder, sh.app_id[index] );
+    /* Only what is still missing; an empty name is not fetched. */
+    sh.art_portrait[0] = sh.art_hero[0] = 0;
+    if (!p->portrait_art[0])
+        snprintf( sh.art_portrait, sizeof(sh.art_portrait), "%s/corkdeck-%u-cover.jpg", folder, sh.app_id[index] );
+    if (!p->hero_art[0])
+        snprintf( sh.art_hero, sizeof(sh.art_hero), "%s/corkdeck-%u-hero.jpg", folder, sh.app_id[index] );
     sh.art_index = index;
     sh.art_app = sh.app_id[index];
     SDL_AtomicSet( &sh.art_done, 0 );
@@ -540,16 +610,16 @@ static void sh_top( struct launcher *l, const char *crumb, const char *detail )
     struct ui *ui = &l->ui;
     struct steam_download_view d;
     char text[160];
-    int x = SH_MARGIN, right = ui->width - SH_MARGIN, cy = 40, hour, minute, battery, charging, status;
+    int x = SH_MARGIN, right = ui->width - SH_MARGIN, cy = 32, hour, minute, battery, charging, status;
 
-    /* The mark: a cork, and the name. */
+    ui_fill( ui, 0, 0, ui->width, 64, UI_BAR );
     ui_rounded( ui, x, cy - 13, 18, 24, 5, SH_CORK );
     ui_fill( ui, x + 2, cy + 6, 14, 3, (SDL_Color){ 168, 124, 72, 255 } );
     ui_text( ui, ui->normal, x + 28, cy - TTF_FontHeight( ui->normal ) / 2, "CorkDeck", ui->value );
     x += 28 + ui_text_width( ui, ui->normal, "CorkDeck" ) + 22;
     if (crumb)
     {
-        ui_text( ui, ui->small, x, cy - TTF_FontHeight( ui->small ) / 2, crumb, ui->dim );
+        sh_fit( ui, ui->small, x, cy - TTF_FontHeight( ui->small ) / 2, 430, crumb, ui->dim, 0 );
         x += ui_text_width( ui, ui->small, crumb ) + 10;
     }
     if (detail) sh_fit( ui, ui->small, x, cy - TTF_FontHeight( ui->small ) / 2, 420, detail, ui->dim, 0 );
@@ -596,10 +666,11 @@ static int sh_button( struct ui *ui, int x, int y, const char *label, int kind, 
     TTF_Font *font = kind == 1 ? ui->normal : ui->small;
     int w = ui_text_width( ui, font, label ) + (kind == 1 ? 96 : 44), h = kind == 1 ? 58 : 48;
 
+    /* The frame is the cards' alone: a button in focus lights up instead. */
     if (kind == 1)
     {
         ui_rounded( ui, x, y, w, h, 9, SH_GREEN_D );
-        ui_rounded( ui, x, y, w, h - 4, 9, SH_GREEN );
+        ui_rounded( ui, x, y, w, h - 4, 9, focused ? (SDL_Color){ 132, 226, 110, 255 } : SH_GREEN );
         ui_text( ui, font, x + 62, y + (h - 4 - TTF_FontHeight( font )) / 2, label, (SDL_Color){ 6, 32, 10, 255 } );
         {
             SDL_Vertex v[3] = { { { x + 34, y + 17 }, { 6, 32, 10, 255 }, { 0, 0 } },
@@ -610,11 +681,12 @@ static int sh_button( struct ui *ui, int x, int y, const char *label, int kind, 
     }
     else
     {
-        if (kind == 2) ui_outline( ui, x, y, w, h, 9, 2, SH_LINE );
+        if (focused) ui_rounded( ui, x, y, w, h, 9, ui->value );
+        else if (kind == 2) ui_outline( ui, x, y, w, h, 9, 2, SH_LINE );
         else ui_rounded( ui, x, y, w, h, 9, SH_PANEL2 );
-        ui_text( ui, font, x + 22, y + (h - TTF_FontHeight( font )) / 2, label, kind == 2 ? ui->dim : ui->text );
+        ui_text( ui, font, x + 22, y + (h - TTF_FontHeight( font )) / 2, label,
+                 focused ? UI_CANVAS : kind == 2 ? ui->dim : ui->text );
     }
-    if (focused) sh_focus_ring( ui, x, y, w, h, 9 );
     sh_hit( x, y, w, h, code );
     return w;
 }
@@ -780,7 +852,7 @@ static void sh_rebuild( struct launcher *l, int keep )
  * A page of rows: the pages that are lists by nature
  */
 
-struct sh_row { char label[96], value[160]; const char *help; int disabled, tone; };
+struct sh_row { char label[96], value[160]; const char *help, *section; int disabled, tone; };
 
 static int sh_rows( struct launcher *l, const char *title, const char *context, struct sh_row *rows, int count,
                     int *selection )
@@ -797,7 +869,8 @@ static int sh_rows( struct launcher *l, const char *title, const char *context, 
     {
         snprintf( list_rows[i].label, sizeof(list_rows[i].label), "%s", sh_tr( rows[i].label ) );
         snprintf( list_rows[i].value, sizeof(list_rows[i].value), "%s", sh_tr( rows[i].value ) );
-        list_rows[i].help = rows[i].help;
+        list_rows[i].help = rows[i].help ? sh_tr( rows[i].help ) : NULL;
+        list_rows[i].section = rows[i].section;
         list_rows[i].disabled = rows[i].disabled;
         list_rows[i].value_tone = rows[i].tone;
     }
@@ -835,16 +908,47 @@ struct sh_settings
     struct app_settings resolved;
     int ids[APP_SET_COUNT + 8 + NX_FEX_OPTION_COUNT], count;   /* the rows of the group shown */
     int group, row, top, in_rows;
+    int adjusting, preview;
+    Uint32 changed;                        /* when another section was chosen: its rows come in */
 };
 
 /* Rows that are not settings of the model: actions, and from SH_FEX the
  * translator's own options (fex_options.h), kept in the same file. */
-enum { SH_ACT_FEX = APP_SET_COUNT, SH_ACT_KEYS, SH_ACT_TITLE, SH_ACT_ARGS, SH_FEX };
+enum { SH_ACT_FEX = APP_SET_COUNT, SH_ACT_KEYS, SH_ACT_TITLE, SH_ACT_ARGS, SH_LAST_SETTINGS, SH_LAST_MODULES, SH_BUILD, SH_FEX };
+static void sh_text_file( struct launcher *l, const char *title, const char *path, const char *empty );
+
+static const char *sh_action_name( int id, int game )
+{
+    switch (id)
+    {
+    case SH_ACT_KEYS: return game ? "Edit this application's keys" : "Shared key mapping";
+    case SH_ACT_TITLE: return "Title";
+    case SH_LAST_SETTINGS: return "Last start: what was applied";
+    case SH_LAST_MODULES: return "Last start: modules loaded";
+    case SH_BUILD: return "Build";
+    default: return "Arguments";
+    }
+}
+
+static const char *sh_action_help( int id, int game )
+{
+    switch (id)
+    {
+    case SH_ACT_KEYS: return game ? "Which keyboard keys this application's controls send, over the shared mapping."
+                                  : "The keys every program's controls send, unless the program has its own.";
+    case SH_ACT_TITLE: return "The name shown in the library. An empty name goes back to the one in the program's own file.";
+    case SH_LAST_SETTINGS: return "The settings the last program ran with, the layer each came from and why.";
+    case SH_LAST_MODULES: return "The DLLs the last program loaded, with the folder each came from.";
+    case SH_BUILD: return "Build";
+    default: return "What is put after the program's name on its command line. An empty line removes them.";
+    }
+}
 
 static int sh_settings_has( const struct sh_settings *s, const struct app_setting_def *def )
 {
     /* Without developer mode its switch is all there is of diagnostics. */
     if (def->group == APP_GROUP_DIAGNOSTICS && def->id != APP_SET_DEVELOPER && !sh.developer) return 0;
+    if (!s->p && def->id == APP_SET_SHARPNESS) return s->resolved.values[APP_SET_UPSCALING].effective == 1;
     if (!s->p) return def->global_key != NULL;
     if (!def->profile_key) return 0;
     if (def->id == APP_SET_DIAGNOSTICS_MODE) return 0;
@@ -900,7 +1004,13 @@ static void sh_settings_resolve( struct sh_settings *s )
                 if (!nx_fex_options[id].advanced && id != NX_FEX_TSO) s->ids[s->count++] = SH_FEX + id;
         s->ids[s->count++] = SH_ACT_FEX;
     }
-    if (s->p && s->group == APP_GROUP_INPUT) s->ids[s->count++] = SH_ACT_KEYS;
+    if (s->group == APP_GROUP_INPUT) s->ids[s->count++] = SH_ACT_KEYS;
+    if (!s->p && s->group == APP_GROUP_DIAGNOSTICS && sh.developer)
+    {
+        s->ids[s->count++] = SH_LAST_SETTINGS;
+        s->ids[s->count++] = SH_LAST_MODULES;
+        s->ids[s->count++] = SH_BUILD;
+    }
     if (s->p && s->group == APP_GROUP_SHELL)
     {
         s->ids[s->count++] = SH_ACT_TITLE;
@@ -1003,9 +1113,27 @@ static void sh_settings_change( struct sh_settings *s, int id )
         ui_start_screen( ui );
         return;
     }
+    if (id == SH_BUILD)
+    {
+        ui_message( ui, sh_tr( "Build" ), l->options->build );
+        ui_start_screen( ui );
+        return;
+    }
+    if (id == SH_LAST_SETTINGS || id == SH_LAST_MODULES)
+    {
+        runtime_file( l, id == SH_LAST_SETTINGS ? "corkdeck/last-settings.txt" : "corkdeck/last-modules.txt",
+                      path, sizeof(path) );
+        sh_text_file( l, sh_action_name( id, 0 ), path, "No program has been started yet, or diagnostics were off." );
+        return;
+    }
     if (id == SH_ACT_KEYS)
     {
-        if (launcher_keys_path( s->p->path, path, sizeof(path) ))
+        if (!s->p)
+        {
+            runtime_file( l, "config/keys.txt", path, sizeof(path) );
+            controls_screen( l, path, NULL, "Controls" );
+        }
+        else if (launcher_keys_path( s->p->path, path, sizeof(path) ))
         {
             shared_keys( l, under, sizeof(under) );
             controls_screen( l, path, under, "Controls" );
@@ -1037,9 +1165,14 @@ static void sh_settings_change( struct sh_settings *s, int id )
         return;
     }
     def = app_setting_def( id );
+    if (def->type == APP_TYPE_SWITCH)
+    {
+        sh_settings_store( s, id, !app_settings_get( &s->resolved, id ), NULL );
+        return;
+    }
     if (def->type == APP_TYPE_TEXT)
     {
-        struct ui_list anchor = {0};
+        struct ui_list anchor = { .selection = s->row - s->top };
         enum dxvk_source source = (enum dxvk_source)s->resolved.values[APP_SET_DXVK_SOURCE].effective;
         char version[32];
 
@@ -1072,37 +1205,90 @@ static void sh_settings_change( struct sh_settings *s, int id )
     if (s->p) save_program_settings( l, s->p );
 }
 
+/* The existing choices are the snap points. Keep the stored strings and
+ * per-game inheritance identical to the other settings. */
+enum { SH_TRACK_X = 356, SH_TRACK_W = 842, SH_ROW_Y = 84, SH_ROW_STEP = 64, SH_VISIBLE = 6 };
+
+static int sh_percentage( int id )
+{
+    return id == APP_SET_MOUSE_SENSITIVITY || id == APP_SET_SHARPNESS || id == APP_SET_LSFG_FLOW;
+}
+
+static void sh_track( struct ui *ui, int y, int choice, int last, int active )
+{
+    int i, width = SH_TRACK_W * choice / last, knob = SH_TRACK_X + width;
+    SDL_Color rest = { 81, 91, 105, 255 };
+
+    ui_rounded( ui, SH_TRACK_X, y - 3, SH_TRACK_W, 6, 3, rest );
+    if (width) ui_rounded( ui, SH_TRACK_X, y - 3, width, 6, 3, SH_BLUE );
+    for (i = 0; i <= last; i++)
+        ui_fill( ui, SH_TRACK_X + SH_TRACK_W * i / last - 1, y + 6, 2, 5,
+                 i <= choice ? UI_ACCENT : ui->dim );
+    if (active) ui_fill_circle( ui, knob, y, 15, SH_BLUE );
+    ui_fill_circle( ui, knob, y, active ? 11 : 10, ui->value );
+}
+
 static void sh_settings_draw( struct sh_settings *s )
 {
     struct launcher *l = s->l;
     struct ui *ui = &l->ui;
-    const int nav_x = SH_MARGIN, nav_w = 268, rows_x = 348, rows_w = 516, help_x = 884, help_w = 332;
-    const int row_h = 66, visible = 8;
-    char line[320];
+    const int rows_x = 320, rows_w = 924, visible = SH_VISIBLE;
     int i, y;
-    static const struct ui_hint hints[] = { { UI_Y, "Reset" }, { UI_B, "Back" }, { UI_A, "Change" } };
+    struct ui_hint hints[] = { { UI_X, "Info" }, { UI_Y, "Reset" }, { UI_B, "Back" }, { UI_A, "Change" } };
 
     sh_frame_begin( l );
-    sh_top( l, s->p ? s->p->title : sh_tr( "Settings" ), s->p ? sh_tr( "Settings" ) : NULL );
-    for (i = 0, y = SH_TOP + 24; i < APP_GROUP_COUNT; i++, y += 50)
+    sh_top( l, sh_tr( "Settings" ), s->p ? s->p->title : NULL );
+    ui_fill( ui, 0, 64, rows_x, ui->height - 122, UI_RAIL );
+    /* The section's band and the row's glide to the chosen ones, as in Maintenance. */
     {
-        int on = i == s->group;
+        int band = (int)lroundf( ui_glide( ui, UI_GLIDE_SECTION, (float)(84 + s->group * 56) ) );
 
-        if (on) ui_rounded( ui, nav_x, y, nav_w, 44, 8, SH_PANEL2 );
-        sh_fit( ui, ui->small, nav_x + 16, y + (44 - TTF_FontHeight( ui->small )) / 2, nav_w - 28,
-                     app_setting_group_name( i, sh.language ), on ? ui->value : ui->dim, 0 );
-        if (on && !s->in_rows) sh_focus_ring( ui, nav_x, y, nav_w, 44, 8 );
-        sh_hit( nav_x, y, nav_w, 44, 1000 + i );
+        ui_fill( ui, 0, band, rows_x, 56, UI_HOVER );
+        if (!s->in_rows) ui_fill( ui, 0, band, 4, 56, UI_ACCENT );
     }
     if (s->row < s->top) s->top = s->row;
     if (s->row >= s->top + visible) s->top = s->row - visible + 1;
-    for (i = s->top, y = SH_TOP + 24; i < s->count && i < s->top + visible; i++, y += row_h + 6)
+    /* The rows scroll to the ones shown rather than being swapped; a new section starts at its top. */
+    int scroll = (int)lroundf( ui_glide( ui, UI_GLIDE_SCROLL, (float)(s->top * SH_ROW_STEP) ) );
+    SDL_Rect rows_clip = { rows_x, SH_ROW_Y, rows_w, visible * SH_ROW_STEP };
+
+    SDL_RenderSetClipRect( ui->renderer, &rows_clip );
+    if (s->in_rows && s->count)
+    {
+        int band = (int)lroundf( ui_glide( ui, UI_GLIDE_ROW, (float)(s->row * SH_ROW_STEP) ) ) + SH_ROW_Y - scroll;
+
+        ui_fill( ui, rows_x, band, rows_w, SH_ROW_STEP - 1, UI_HOVER );
+        ui_fill( ui, rows_x, band, 4, SH_ROW_STEP - 1, UI_ACCENT );
+    }
+    SDL_RenderSetClipRect( ui->renderer, NULL );
+    for (i = 0, y = 84; i < APP_GROUP_COUNT; i++, y += 56)
+    {
+        int on = i == s->group;
+        static const enum symbol icons[APP_GROUP_COUNT] = {
+            SYMBOL_DISPLAY, SYMBOL_CHIP, SYMBOL_HOME, SYMBOL_GRAPH, SYMBOL_ADD, SYMBOL_SETTINGS
+        };
+        draw_symbol( l, icons[i], 25, y + 28, on ? 255 : 165 );
+        sh_fit( ui, ui->small, 68, y + (56 - TTF_FontHeight( ui->small )) / 2, rows_x - 78,
+                app_setting_group_name( i, sh.language ), on ? ui->value : ui->dim, on );
+        sh_hit( 0, y, rows_x, 56, 1000 + i );
+    }
+    /* The section's name is the one lit on the left; the rows start at the top,
+     * and where one is in them is said in the footer. */
+    if (s->count && s->in_rows)
+    {
+        char ordinal[32];
+        snprintf( ordinal, sizeof(ordinal), "%d / %d", s->row + 1, s->count );
+        ui_text( ui, ui->small, rows_x + 32, UI_FOOTER_Y - 6 - TTF_FontHeight( ui->small ) / 2, ordinal, ui->dim );
+    }
+    SDL_RenderSetClipRect( ui->renderer, &rows_clip );
+    for (i = scroll / SH_ROW_STEP, y = SH_ROW_Y + i * SH_ROW_STEP - scroll; i < s->count && i <= scroll / SH_ROW_STEP + visible;
+         i++, y += SH_ROW_STEP)
     {
         int id = s->ids[i], focused = s->in_rows && i == s->row;
         const char *label, *value = "", *source = "";
         SDL_Color source_color = ui->dim;
 
-        ui_rounded( ui, rows_x, y, rows_w, row_h, 8, focused ? SH_PANEL2 : SH_PANEL );
+        ui_fill( ui, rows_x, y + SH_ROW_STEP - 1, rows_w, 1, UI_RULE );
         if (id >= SH_FEX)
         {
             const struct nx_fex_option *option = &nx_fex_options[id - SH_FEX];
@@ -1119,7 +1305,8 @@ static void sh_settings_draw( struct sh_settings *s )
         else if (id >= APP_SET_COUNT)
         {
             label = id == SH_ACT_FEX ? (s->resolved.values[APP_SET_TRANSLATOR].effective == 1 ? "More FEX options" : "Box64 options")
-                    : id == SH_ACT_KEYS ? "Edit this application's keys" : id == SH_ACT_TITLE ? "Title" : "Arguments";
+                    : sh_action_name( id, !!s->p );
+            if (id == SH_BUILD) value = l->options->build;
             if (id == SH_ACT_TITLE) value = s->p->title;
             source = id == SH_ACT_FEX ? "Fine tuning of the translator for this application" : "";
         }
@@ -1135,34 +1322,60 @@ static void sh_settings_draw( struct sh_settings *s )
             if (v->source == APP_LAYER_PROFILE || v->source == APP_LAYER_GLOBAL) source_color = SH_BLUE;
             if (v->source >= APP_LAYER_LIMIT) source_color = SH_AMBER;
         }
+        if (sh_percentage( id ))
         {
-            /* A short value stands at the right of the name. A long one takes
-             * the second line, with where it came from after it. */
-            int value_w = ui_text_width( ui, ui->small, value ), room = rows_w - 36, line2 = y + 9 + TTF_FontHeight( ui->small ) + 2;
-
-            if (value_w <= room * 2 / 5)
+            const struct app_setting_def *def = app_setting_def( id );
+            int editing = focused && s->adjusting;
+            int choice = editing ? s->preview : app_settings_get( &s->resolved, id );
+            sh_fit( ui, ui->normal, rows_x + 32, y + 2, 564, label, ui->value, focused );
+            ui_text_right( ui, ui->small, SH_TRACK_X + SH_TRACK_W, y + 3, def->choices[choice].label[sh.language], ui->value );
+            sh_track( ui, y + 43, choice, def->choice_count - 1, editing );
+        }
+        else
+        {
+            const struct app_setting_def *def = id < APP_SET_COUNT ? app_setting_def( id ) : NULL;
+            int toggle = def && def->type == APP_TYPE_SWITCH;
+            int right = rows_x + rows_w - 32, field = toggle ? 66 : 344;
+            sh_fit( ui, ui->normal, rows_x + 32, y + (source[0] ? 4 : (SH_ROW_STEP - TTF_FontHeight( ui->normal )) / 2),
+                    rows_w - field - 80, label, ui->value, focused );
+            if (source[0]) sh_fit( ui, ui->small, rows_x + 32, y + 36, rows_w - field - 80,
+                                   source, focused ? ui->text : source_color, 0 );
+            if (toggle)
             {
-                sh_fit( ui, ui->small, rows_x + 18, y + 9, room - value_w - 14, label, ui->text, focused );
-                ui_text_right( ui, ui->small, rows_x + rows_w - 18, y + 9, value, ui->value );
-                sh_fit( ui, ui->small, rows_x + 18, line2, room, source, source_color, 0 );
+                ui_toggle( ui, right - 50, y + 18, app_settings_get( &s->resolved, id ) );
+                if (id == APP_SET_OWN_CONTROLS)
+                    ui_text_right( ui, ui->small, right - 70, y + 18, value, ui->text );
             }
-            else
+            else if (value[0])
             {
-                int source_w = ui_text_width( ui, ui->small, source ) + 16;
-
-                if (source_w > room / 2) source_w = room / 2;
-                sh_fit( ui, ui->small, rows_x + 18, y + 9, room, label, ui->text, focused );
-                sh_fit( ui, ui->small, rows_x + 18, line2, room - source_w, value, ui->value, focused );
-                sh_fit( ui, ui->small, rows_x + rows_w - 18 - source_w + 16, line2, source_w - 16, source, source_color, 0 );
+                ui_rounded( ui, right - field, y + 11, field, 41, 6, focused ? UI_CANVAS : UI_RAIL );
+                sh_fit( ui, ui->small, right - field + 15, y + 19, field - 48, value, focused ? ui->value : ui->text, focused );
+                for (int k = 0; k < 6; k++)
+                    ui_fill( ui, right - 26 + k, y + 29 + k, 12 - 2 * k, 1, focused ? ui->value : ui->dim );
             }
         }
-        if (focused) sh_focus_ring( ui, rows_x, y, rows_w, row_h, 8 );
-        sh_hit( rows_x, y, rows_w, row_h, 2000 + i );
+        if (y >= SH_ROW_Y && y + SH_ROW_STEP <= SH_ROW_Y + visible * SH_ROW_STEP)
+            sh_hit( rows_x, y, rows_w, SH_ROW_STEP, 2000 + i );
+    }
+    SDL_RenderSetClipRect( ui->renderer, NULL );
+    if (s->count > visible)
+    {
+        int track = visible * SH_ROW_STEP;
+        ui_fill( ui, rows_x + rows_w + 9, SH_ROW_Y, 4, track, UI_RULE );
+        ui_fill( ui, rows_x + rows_w + 9, SH_ROW_Y + s->top * track / s->count, 4,
+                 visible * track / s->count, ui->dim );
     }
     if (!s->count)
-        ui_text( ui, ui->small, rows_x, SH_TOP + 36, "Nothing to set here for this application.", ui->dim );
+        ui_text( ui, ui->small, rows_x + 32, SH_ROW_Y + 16, "Nothing to set here for this application.", ui->dim );
+    {
+        float e = ui_progress( ui, s->changed, 220 );
 
-    /* What the setting in focus is for, and what it may cost. */
+        if (e < 1) ui_fill( ui, rows_x, 64, rows_w + 36, SH_ROW_Y + SH_VISIBLE * SH_ROW_STEP - 64,
+                            (SDL_Color){ 14, 20, 27, (Uint8)(220 * (1 - e)) } );
+    }
+
+    const int help_x = rows_x + 32, help_w = rows_w - 64;
+    /* Show context without taking space from the control. X opens the full explanation. */
     if (!s->in_rows || !s->count || s->ids[s->row] >= APP_SET_COUNT)
     {
         static const char *const about[APP_GROUP_COUNT] =
@@ -1175,7 +1388,7 @@ static void sh_settings_draw( struct sh_settings *s )
             "The interface itself: language, animations, sounds and what happens when a program closes.",
         };
         const char *title = app_setting_group_name( s->group, sh.language ), *body = about[s->group];
-        int ty = SH_TOP + 40;
+        int ty = 516;
 
         if (s->in_rows && s->count && s->ids[s->row] >= SH_FEX)
         {
@@ -1186,41 +1399,42 @@ static void sh_settings_draw( struct sh_settings *s )
         {
             int id = s->ids[s->row];
 
-            title = id == SH_ACT_FEX ? "Translator options" : id == SH_ACT_KEYS ? "Edit this application's keys"
-                    : id == SH_ACT_TITLE ? "Title" : "Arguments";
+            title = id == SH_ACT_FEX ? "Translator options" : sh_action_name( id, !!s->p );
             body = id == SH_ACT_FEX ? "Every option of the translator chosen above, each with its own description. They are kept for this application only."
-                   : id == SH_ACT_KEYS ? "Which keyboard keys this application's controls send, over the shared mapping."
-                   : id == SH_ACT_TITLE ? "The name shown in the library. An empty name goes back to the one in the program's own file."
-                   : "What is put after the program's name on its command line. An empty line removes them.";
+                   : id == SH_BUILD ? l->options->build : sh_action_help( id, !!s->p );
         }
-        ui_rounded( ui, help_x, SH_TOP + 24, help_w, 560, 10, SH_PANEL );
         ty += ui_text_wrapped( ui, ui->normal, help_x + 18, ty, help_w - 36, 3, title, ui->value, 0 ) * (TTF_FontHeight( ui->normal ) + 4) + 14;
-        ui_text_wrapped( ui, ui->small, help_x + 18, ty, help_w - 36, 12, body, ui->dim, 0 );
+        ui_text_wrapped( ui, ui->small, help_x + 18, ty, help_w - 36, 3, body, ui->dim, 0 );
     }
     else
     {
         const struct app_setting_def *def = app_setting_def( s->ids[s->row] );
         const struct app_setting_value *v = &s->resolved.values[s->ids[s->row]];
-        int ty = SH_TOP + 40;
+        int ty = 516;
 
-        ui_rounded( ui, help_x, SH_TOP + 24, help_w, 560, 10, SH_PANEL );
-        ty += ui_text_wrapped( ui, ui->normal, help_x + 18, ty, help_w - 36, 3, def->name[sh.language], ui->value, 0 ) * (TTF_FontHeight( ui->normal ) + 4) + 14;
-        ui_text( ui, ui->small, help_x + 18, ty, "PURPOSE", ui->text );
-        ty += TTF_FontHeight( ui->small ) + 4;
-        ty += ui_text_wrapped( ui, ui->small, help_x + 18, ty, help_w - 36, 8, def->purpose[sh.language], ui->dim, 0 ) * (TTF_FontHeight( ui->small ) + 4) + 14;
-        if (def->impact[sh.language])
-        {
-            ui_text( ui, ui->small, help_x + 18, ty, "POSSIBLE EFFECT", ui->text );
-            ty += TTF_FontHeight( ui->small ) + 4;
-            ty += ui_text_wrapped( ui, ui->small, help_x + 18, ty, help_w - 36, 6, def->impact[sh.language], ui->dim, 0 ) * (TTF_FontHeight( ui->small ) + 4) + 14;
-        }
-        if (v->reason)
-        {
-            snprintf( line, sizeof(line), "%s", app_setting_reason_text( v->reason, sh.language ) );
-            ui_text_wrapped( ui, ui->small, help_x + 18, ty, help_w - 36, 5, line, SH_AMBER, 0 );
-        }
+        ui_text( ui, ui->small, help_x, ty, s->adjusting ?
+                 (sh.language == APP_LANG_RU ? "Предпросмотр" : "Preview") : app_setting_layer_name( v->source, sh.language ),
+                 v->reason ? SH_AMBER : SH_BLUE );
+        ty += 30;
+        ui_text_wrapped( ui, ui->small, help_x, ty, help_w, 3, def->purpose[sh.language], ui->text, 0 );
+        if (v->reason || def->impact[sh.language])
+            sh_fit( ui, ui->small, help_x, 632, help_w, v->reason ?
+                    app_setting_reason_text( v->reason, sh.language ) : def->impact[sh.language],
+                    v->reason ? SH_AMBER : ui->dim, 0 );
     }
-    ui_hints_right( ui, hints, 3, ui->width - SH_MARGIN, UI_FOOTER_Y - 6 );
+    if (s->in_rows && s->count && sh_percentage( s->ids[s->row] ))
+    {
+        const struct ui_hint slider[] = { { UI_X, "Info" }, { UI_LEFT, NULL }, { UI_RIGHT, "Change" }, { UI_Y, "Reset" },
+            { UI_B, s->adjusting ? "Cancel" : "Back" }, { UI_A, s->adjusting ? "OK" : "Change" } };
+        ui_hints_right( ui, slider + s->adjusting, 6 - s->adjusting, ui->width - SH_MARGIN, UI_FOOTER_Y - 6 );
+    }
+    else
+    {
+        int id = s->in_rows && s->count ? s->ids[s->row] : -1;
+        int offset = id < 0 || (id >= APP_SET_COUNT && id < SH_FEX) ? 2 : id >= SH_FEX ? 1 : 0;
+        if (offset == 2) hints[3].label = "Open";
+        ui_hints_right( ui, hints + offset, 4 - offset, ui->width - SH_MARGIN, UI_FOOTER_Y - 6 );
+    }
     ui_draw_toast( ui );
     ui_present( ui );
 }
@@ -1237,8 +1451,28 @@ static void sh_settings_screen( struct launcher *l, struct program *p )
     {
         while (ui_poll( ui, &input ))
         {
-            int before = s.group;
+            int before = s.group, to_last = 0;
+            int id;
 
+            if (input.touch == UI_TOUCH_TAP || input.touch == UI_TOUCH_SWIPE_LEFT ||
+                input.touch == UI_TOUCH_SWIPE_RIGHT)
+            {
+                int row = sh_hit_at( input.x, input.y ) - 2000;
+                s.adjusting = 0;
+                if (row >= 0 && row < s.count && sh_percentage( s.ids[row] ) &&
+                    input.x >= SH_TRACK_X - 16 && input.x <= SH_TRACK_X + SH_TRACK_W + 16 &&
+                    input.y >= SH_ROW_Y + (row - s.top) * SH_ROW_STEP + 27)
+                {
+                    int last = app_setting_def( s.ids[row] )->choice_count - 1;
+                    int step = ((input.x - SH_TRACK_X) * last + SH_TRACK_W / 2) / SH_TRACK_W;
+                    s.row = row;
+                    s.in_rows = 1;
+                    sh_settings_store( &s, s.ids[row], step < 0 ? 0 : step > last ? last : step, NULL );
+                    sh_settings_resolve( &s );
+                    continue;
+                }
+            }
+            if (input.touch != UI_TOUCH_NONE) s.adjusting = 0;
             if (input.touch == UI_TOUCH_TAP)
             {
                 int code = sh_hit_at( input.x, input.y );
@@ -1248,14 +1482,56 @@ static void sh_settings_screen( struct launcher *l, struct program *p )
             }
             else if (input.touch == UI_TOUCH_SCROLL_UP && s.row + 1 < s.count) s.row++, s.in_rows = 1;
             else if (input.touch == UI_TOUCH_SCROLL_DOWN && s.row > 0) s.row--, s.in_rows = 1;
+            id = s.in_rows && s.count ? s.ids[s.row] : -1;
+            if (input.button == UI_X && id >= 0 && id < APP_SET_COUNT && !s.adjusting)
+            {
+                const struct app_setting_def *def = app_setting_def( id );
+                const struct app_setting_value *v = &s.resolved.values[id];
+                const char *impact = def->impact[sh.language];
+                char help[2048];
+                snprintf( help, sizeof(help), "%s  /  %s\n\n%s%s%s%s%s",
+                          app_setting_layer_name( v->source, sh.language ),
+                          app_setting_value_label( &s.resolved, id, sh.language ), def->purpose[sh.language],
+                          impact ? "\n\n" : "", impact ? impact : "", v->reason ? "\n\n" : "",
+                          v->reason ? app_setting_reason_text( v->reason, sh.language ) : "" );
+                ui_message( ui, def->name[sh.language], help );
+                ui_start_screen( ui );
+                continue;
+            }
+            if (sh_percentage( id ) && (input.button == UI_LEFT || input.button == UI_RIGHT || input.button == UI_A))
+            {
+                if (s.adjusting && input.button == UI_A)
+                {
+                    sh_settings_store( &s, id, s.preview, NULL );
+                    sh_settings_resolve( &s );
+                    s.adjusting = 0;
+                    ui_sound( ui, LAUNCHER_SOUND_ACCEPT );
+                }
+                else
+                {
+                    if (!s.adjusting) s.preview = app_settings_get( &s.resolved, id );
+                    s.adjusting = 1;
+                    if (input.button == UI_LEFT && s.preview > 0) s.preview--;
+                    if (input.button == UI_RIGHT && s.preview + 1 < app_setting_def( id )->choice_count) s.preview++;
+                }
+                continue;
+            }
+            if (s.adjusting)
+            {
+                if (input.button == UI_B) { s.adjusting = 0; continue; }
+                if (input.button != UI_Y) continue;
+                s.adjusting = 0;
+            }
             switch (input.button)
             {
+            /* Past the last row is the next section's first, and before the first
+             * the last of the one above, as in Maintenance. */
             case UI_UP:
-                if (s.in_rows) { if (s.row > 0) s.row--; }
-                else if (s.group > 0) s.group--;
+                if (s.in_rows && s.row > 0) s.row--;
+                else if (s.group > 0) { s.group--; to_last = s.in_rows; }
                 break;
             case UI_DOWN:
-                if (s.in_rows) { if (s.row + 1 < s.count) s.row++; }
+                if (s.in_rows && s.row + 1 < s.count) s.row++;
                 else if (s.group + 1 < APP_GROUP_COUNT) s.group++;
                 break;
             case UI_RIGHT: if (s.count) s.in_rows = 1; break;
@@ -1295,7 +1571,16 @@ static void sh_settings_screen( struct launcher *l, struct program *p )
                 break;
             }
             if (sh.pending >= 0) { ui_start_screen( ui ); return; }
-            if (before != s.group) { s.row = s.top = 0; sh_settings_resolve( &s ); }
+            if (before != s.group)
+            {
+                s.row = s.top = 0;
+                sh_settings_resolve( &s );
+                if (to_last && s.count) s.row = s.count - 1;
+                /* A section with nothing to set is passed over the way it was entered. */
+                if (s.in_rows && !s.count) s.in_rows = 0;
+                s.changed = SDL_GetTicks();
+            }
+            to_last = 0;
             if (!ui->running) return;
         }
         if (!ui->running) return;
@@ -1941,6 +2226,7 @@ static int sh_app_page( struct launcher *l, int index, char *target, size_t size
     struct dxvk_version dxvk;
     static const char *const buttons[] = { "Play", "Launch option", "Settings", "Sessions", "Manage" };
     static const struct ui_hint hints[] = { { UI_X, "Manage" }, { UI_B, "Back" }, { UI_A, "Choose" } };
+    Uint32 opened = SDL_GetTicks();
 
     ui_start_screen( ui );
     while (ui_begin_frame( ui ))
@@ -1988,8 +2274,12 @@ static int sh_app_page( struct launcher *l, int index, char *target, size_t size
                 else if (focus == 2) sh_settings_screen( l, p );
                 else if (focus == 3) sh_sessions( l, p );
                 else sh_manage( l, index, &gone );
-                sh_forget( index );
-                sh.known[index] |= 4;
+                {
+                    /* What is known of its pictures stays: they are not asked for twice. */
+                    int art = sh.known[index] & (4 | 8);
+                    sh_forget( index );
+                    sh.known[index] |= art;
+                }
                 break;
             }
             if (input.button == UI_A || input.button == UI_X) dirty = 1;
@@ -2018,12 +2308,22 @@ static int sh_app_page( struct launcher *l, int index, char *target, size_t size
         request_art( l, index, ART_HERO );
         if (p->hero_icon)
         {
-            SDL_Rect all = { 0, 0, ui->width, ui->height };
+            SDL_Rect all = { 0, 64, ui->width, 470 };
 
-            ui_rounded_texture( ui, p->hero_icon, NULL, all, 0, (SDL_Color){ 90, 100, 115, 255 } );
+            ui_rounded_texture( ui, p->hero_icon, NULL, all, 0, (SDL_Color){ 208, 216, 228, 255 } );
             ui_gradient( ui, 0, 0, ui->width, ui->height, (SDL_Color){ 14, 20, 27, 245 }, (SDL_Color){ 14, 20, 27, 150 }, 1 );
         }
+        else
+        {
+            /* The cover stands in for a wide picture not there; a program's own
+             * icon does not: blown up it is only blur, so the page's colours are. */
+            request_art( l, index, ART_PORTRAIT );
+            if (p->icon && p->icon_is_art) draw_cover( ui, p, (SDL_Rect){ 0, 64, 878, 470 }, 0, 175, 255 );
+            else ui_gradient( ui, 0, 64, 878, 470, (SDL_Color){ 40, 53, 69, 255 }, UI_CANVAS, 0 );
+            ui_gradient( ui, 0, 64, 878, 470, (SDL_Color){ 14, 20, 27, 50 }, UI_CANVAS, 0 );
+        }
         sh_top( l, sh_tr( "Library" ), p->title );
+        ui_enter_begin( ui, opened );
 
         x = SH_MARGIN;
         y = 250;
@@ -2043,6 +2343,7 @@ static int sh_app_page( struct launcher *l, int index, char *target, size_t size
         snprintf( text, sizeof(text), "%s: %s", sh_tr( "Starts" ), p->dos );
         sh_fit( ui, ui->small, SH_MARGIN, y, 760, text, ui->dim, 0 );
 
+        ui_fill( ui, 0, 534, ui->width, 128, UI_RAIL );
         for (i = 0, x = SH_MARGIN, y = 560; i < 5; i++)
             x += sh_button( ui, x, i ? y + 5 : y, sh_tr( buttons[i] ), i == 0 ? 1 : i == 4 ? 2 : 0, focus == i, i ) + 14;
 
@@ -2105,6 +2406,7 @@ static int sh_app_page( struct launcher *l, int index, char *target, size_t size
                 sh_side_card( ui, cx, cy, cw, sh_tr( "LAST SESSION" ), labels, values, colors, 2 );
             }
         }
+        ui_enter_end( ui, opened );
         ui_hints_right( ui, hints, 3, ui->width - SH_MARGIN, UI_FOOTER_Y - 6 );
         ui_draw_toast( ui );
         ui_present( ui );
@@ -2354,7 +2656,7 @@ static void sh_downloads( struct launcher *l )
                 char name[64];
 
                 ui_rounded( ui, x, y, w, 72, 8, SH_PANEL );
-                if (i == left_selected) sh_focus_ring( ui, x, y, w, 72, 8 );
+                if (i == left_selected) ui_focus_glow( ui, x, y, w, 72 );
                 sh_fit( ui, ui->normal, x + 28, y + 20, w - 56 - 420, sh_unfinished_name( left[i], name, sizeof(name) ), ui->value, 0 );
                 ui_text_right( ui, ui->small, x + w - 28, y + 24,
                                sh_tr( wait_app == left[i] ? "Connecting to Steam..." : "Stopped; what was downloaded is on the card" ),
@@ -2410,6 +2712,9 @@ static void sh_downloads( struct launcher *l )
                                                            : "Error %u. What was downloaded is kept; Continue takes it up from there." ),
                           d.error, d.attempts );
                 ui_text( ui, ui->small, bar_x, bar_y + 30 + TTF_FontHeight( ui->small ) + 8, text, SH_AMBER );
+                /* What the number means, in words (steam_ui_download_error). */
+                sh_fit( ui, ui->small, bar_x, bar_y + 30 + 2 * TTF_FontHeight( ui->small ) + 14, bar_w,
+                        sh_tr( steam_ui_download_error( d.error ) ), ui->dim, 0 );
             }
 
             /* The last two minutes. */
@@ -2457,7 +2762,7 @@ static void sh_downloads( struct launcher *l )
 
 static void sh_maintenance( struct launcher *l )
 {
-    struct sh_row rows[8];
+    struct sh_row rows[6];
     char text[512];
     int selection = 0, chosen, tone;
 
@@ -2469,38 +2774,35 @@ static void sh_maintenance( struct launcher *l )
         rows[0].tone = tone;
         rows[0].help = "Install, update and verify the Windows files programs run on. This does not change CorkDeck itself.";
         snprintf( rows[1].label, sizeof(rows[1].label), "First set-up" );
+        snprintf( rows[1].value, sizeof(rows[1].value), "Hekate / HOME" );
         rows[1].help = "The steps of a new card in order: the HOME menu entry, Windows components, and the Hekate boot entry with its patches.";
         snprintf( rows[2].label, sizeof(rows[2].label), "HOME menu entry (forwarder)" );
         snprintf( rows[2].value, sizeof(rows[2].value), "%s", l->options->own_forwarder ? "Installed; A installs it again" : l->options->install_forwarder ? "Not installed" : "Unavailable" );
         rows[2].help = "Installs the entry CorkDeck must be started from to have its 39-bit address space, with its current name and picture. Installing it again replaces an older one. Use emuMMC only.";
         rows[2].disabled = !l->options->install_forwarder;
-        snprintf( rows[3].label, sizeof(rows[3].label), "Hekate boot entry and patches" );
-        rows[3].help = "Shows what will change before anything is written. An existing HOC configuration is kept.";
-        snprintf( rows[4].label, sizeof(rows[4].label), "Shared key mapping" );
-        rows[4].help = "The keys every program's controls send, unless the program has its own.";
-        snprintf( rows[5].label, sizeof(rows[5].label), "Steam account" );
-        rows[5].help = "Sign in, the saved session, the language of downloads and the number of connections.";
-        snprintf( rows[6].label, sizeof(rows[6].label), "Artwork source key (SteamGridDB)" );
-        snprintf( rows[6].value, sizeof(rows[6].value), "%s",
+        snprintf( rows[3].label, sizeof(rows[3].label), "Steam account" );
+        rows[3].help = "Sign in, the saved session, the language of downloads and the number of connections.";
+        snprintf( rows[4].label, sizeof(rows[4].label), "Artwork source key (SteamGridDB)" );
+        snprintf( rows[4].value, sizeof(rows[4].value), "%s",
                   launcher_kv_get( &l->look, "steamgriddb-key", text, sizeof(text) ) && text[0] ? "Set" : "Not set" );
-        rows[6].help = "The key that lets covers be downloaded for programs that are not from Steam.";
+        rows[4].help = "The key that lets covers be downloaded for programs that are not from Steam.";
         /* The version is told here, where it is always in sight: the build's full
          * name is in Diagnostics, which only developer mode shows. */
-        snprintf( rows[7].label, sizeof(rows[7].label), "About CorkDeck" );
-        snprintf( rows[7].value, sizeof(rows[7].value), "%s", sh_tr( "Version " CORKDECK_VERSION ) );
-        rows[7].help = "The version of this application and the people and projects it is made of.";
-        chosen = sh_rows( l, "Maintenance", "Components and system", rows, 8, &selection );
+        snprintf( rows[5].label, sizeof(rows[5].label), "About CorkDeck" );
+        snprintf( rows[5].value, sizeof(rows[5].value), "%s", sh_tr( "Version " CORKDECK_VERSION ) );
+        rows[5].help = "The version of this application and the people and projects it is made of.";
+        rows[0].section = "Setup and components";
+        rows[3].section = "Steam and artwork";
+        rows[5].section = "About CorkDeck";
+        snprintf( rows[3].value, sizeof(rows[3].value), "%s", steam_ui_online() ? "OK - signed in" : "Sign in to Steam" );
+        rows[3].tone = steam_ui_online() ? UI_VALUE_SUCCESS : UI_VALUE_NORMAL;
+        chosen = sh_rows( l, "Maintenance", "Version " CORKDECK_VERSION, rows, 6, &selection );
         if (chosen < 0) return;
         if (chosen == 0) launcher_dlls_open( l->dlls );
-        else if (chosen == 1 || chosen == 3) quick_setup( l );
+        else if (chosen == 1) quick_setup( l );
         else if (chosen == 2) make_forwarder( l );
+        else if (chosen == 3) steam_ui_sign_in( &l->ui, l->options->runtime_dir );
         else if (chosen == 4)
-        {
-            runtime_file( l, "config/keys.txt", text, sizeof(text) );
-            controls_screen( l, text, NULL, "Controls" );
-        }
-        else if (chosen == 5) steam_ui_sign_in( &l->ui, l->options->runtime_dir );
-        else if (chosen == 6)
         {
             char key[512] = "";
 
@@ -2861,7 +3163,12 @@ static int sh_storage( struct launcher *l, char *target, size_t size )
 
         if (!sh_store.count)
             ui_text( ui, ui->normal, x + 28, y + 30, sh_tr( "No games on the card yet" ), ui->dim );
-        for (i = top; i < sh_store.count && i < top + visible; i++, y += row_h)
+        /* The rows scroll to the ones shown rather than being swapped. */
+        int scroll = (int)lroundf( ui_glide( ui, UI_GLIDE_SCROLL, (float)(top * row_h) ) );
+        SDL_Rect rows_clip = { 0, y, ui->width, visible * row_h };
+
+        SDL_RenderSetClipRect( ui->renderer, &rows_clip );
+        for (i = scroll / row_h, y += i * row_h - scroll; i < sh_store.count && i <= scroll / row_h + visible; i++, y += row_h)
         {
             const struct sh_store_row *row = &sh_store.rows[sh_store.order[i]];
             const char *source = row->source == 1 ? "Steam" : row->source == 2 ? "USB" : sh_tr( "Local" );
@@ -2870,7 +3177,7 @@ static int sh_storage( struct launcher *l, char *target, size_t size )
             int right = x + w - 28;
 
             ui_rounded( ui, x, y, w, row_h - 8, 8, SH_PANEL );
-            if (i == selection) sh_focus_ring( ui, x, y, w, row_h - 8, 8 );
+            if (i == selection) ui_focus_glow( ui, x, y, w, row_h - 8 );
             if (row->counted) sh_bytes( row->bytes, text, sizeof(text) );
             else if (row->shared == 1) { snprintf( text, sizeof(text), "%s", sh_tr( "in a shared folder" ) ); tone = ui->dim; }
             else if (row->shared) { snprintf( text, sizeof(text), "%s", sh_tr( "could not be counted" ) ); tone = SH_AMBER; }
@@ -2880,15 +3187,16 @@ static int sh_storage( struct launcher *l, char *target, size_t size )
                 sh_chip( ui, x + 20, y + (row_h - 8 - TTF_FontHeight( ui->small ) - 8) / 2, source, row->source == 1 ? SH_GREEN : ui->dim );
             sh_fit( ui, ui->normal, x + 160, y + (row_h - 8 - TTF_FontHeight( ui->normal )) / 2, w - 160 - 300, name, ui->value, 0 );
         }
+        SDL_RenderSetClipRect( ui->renderer, NULL );
         if (sh_store.count > visible)
         {
             snprintf( text, sizeof(text), "%d / %d", selection + 1, sh_store.count );
-            ui_text( ui, ui->small, x, UI_FOOTER_Y - 2, text, ui->dim );
+            ui_text( ui, ui->small, x, UI_FOOTER_Y - 6 - TTF_FontHeight( ui->small ) / 2, text, ui->dim );
         }
         else if (missing)
         {
             snprintf( text, sizeof(text), sh_tr( "Entries whose file is missing: %d" ), missing );
-            ui_text( ui, ui->small, x, UI_FOOTER_Y - 2, text, SH_AMBER );
+            ui_text( ui, ui->small, x, UI_FOOTER_Y - 6 - TTF_FontHeight( ui->small ) / 2, text, SH_AMBER );
         }
         ui_hints_right( ui, hints, 4, ui->width - SH_MARGIN, UI_FOOTER_Y - 6 );
         ui_draw_toast( ui );
@@ -2914,56 +3222,6 @@ static void sh_text_file( struct launcher *l, const char *title, const char *pat
     text[got] = 0;
     ui_message( &l->ui, sh_tr( title ), got ? text : sh_tr( empty ) );
     ui_start_screen( &l->ui );
-}
-
-static void sh_diagnostics( struct launcher *l )
-{
-    struct sh_row rows[6];
-    struct app_settings s;
-    char path[600];
-    int selection = 0, chosen;
-
-    for (;;)
-    {
-        app_settings_resolve( &s, &sh.global, NULL, NULL, NULL, NULL );
-        memset( rows, 0, sizeof(rows) );
-        snprintf( rows[0].label, sizeof(rows[0].label), "Mode" );
-        snprintf( rows[0].value, sizeof(rows[0].value), "%s", app_setting_value_label( &s, APP_SET_DIAGNOSTICS_MODE, sh.language ) );
-        rows[0].help = app_setting_def( APP_SET_DIAGNOSTICS_MODE )->purpose[sh.language];
-        snprintf( rows[1].label, sizeof(rows[1].label), "Diagnostic settings" );
-        rows[1].help = "Traces, the profiler, counters, snapshots and logs for every application without its own choice.";
-        snprintf( rows[2].label, sizeof(rows[2].label), "Last start: what was applied" );
-        rows[2].help = "The settings the last program ran with, the layer each came from and why.";
-        snprintf( rows[3].label, sizeof(rows[3].label), "Last start: modules loaded" );
-        rows[3].help = "The DLLs the last program loaded, with the folder each came from.";
-        snprintf( rows[4].label, sizeof(rows[4].label), "Build" );
-        snprintf( rows[4].value, sizeof(rows[4].value), "%s", l->options->build );
-        rows[4].disabled = 1;
-        chosen = sh_rows( l, "Diagnostics", NULL, rows, 5, &selection );
-        if (chosen < 0) return;
-        if (chosen == 0)
-        {
-            const struct app_setting_def *def = app_setting_def( APP_SET_DIAGNOSTICS_MODE );
-            const char *items[3] = { def->choices[0].label[sh.language], def->choices[1].label[sh.language],
-                                     def->choices[2].label[sh.language] };
-            int mode = ui_menu( &l->ui, def->name[sh.language], items, 3, app_settings_get( &s, APP_SET_DIAGNOSTICS_MODE ) );
-
-            ui_start_screen( &l->ui );
-            if (mode >= 0 && app_settings_set_global( &sh.global, APP_SET_DIAGNOSTICS_MODE, mode ))
-                wine_nx_config_save( &sh.global, sh.global_path );
-        }
-        else if (chosen == 1) sh_settings_screen( l, NULL );
-        else if (chosen == 2)
-        {
-            runtime_file( l, "corkdeck/last-settings.txt", path, sizeof(path) );
-            sh_text_file( l, "Last start: what was applied", path, "No program has been started yet, or diagnostics were off." );
-        }
-        else if (chosen == 3)
-        {
-            runtime_file( l, "corkdeck/last-modules.txt", path, sizeof(path) );
-            sh_text_file( l, "Last start: modules loaded", path, "No program has been started yet, or diagnostics were off." );
-        }
-    }
 }
 
 /* Returns 1 when the shell is to close. */
@@ -3004,16 +3262,16 @@ static void sh_draw_root( struct launcher *l );
 static int sh_main_menu( struct launcher *l )
 {
     static const char *const names[PAGE_COUNT] = { "Home", "Library", "Downloads", "Settings", "Maintenance", "Storage",
-                                                   "Diagnostics", "Power" };
+                                                   "Power" };
     struct ui *ui = &l->ui;
     struct ui_input input;
-    int focus = sh.page == PAGE_DIAGNOSTICS && !sh.developer ? PAGE_HOME : sh.page, i;
+    int focus = sh.page, i;
     Uint32 opened = SDL_GetTicks();
 
     while (ui_begin_frame( ui ))
     {
         float open = ui->animations ? (SDL_GetTicks() - opened) / 160.0f : 1;
-        int w = 320, x, y;
+        int w = 368, x, y;
 
         while (ui_poll( ui, &input ))
         {
@@ -3024,8 +3282,8 @@ static int sh_main_menu( struct launcher *l )
                 if (code >= 3000) { focus = code - 3000; input.button = UI_A; }
                 else input.button = UI_B;
             }
-            if (input.button == UI_UP && focus > 0) focus -= focus - 1 == PAGE_DIAGNOSTICS && !sh.developer ? 2 : 1;
-            if (input.button == UI_DOWN && focus + 1 < PAGE_COUNT) focus += focus + 1 == PAGE_DIAGNOSTICS && !sh.developer ? 2 : 1;
+            if (input.button == UI_UP && focus > 0) focus--;
+            if (input.button == UI_DOWN && focus + 1 < PAGE_COUNT) focus++;
             if (input.button == UI_A) { ui_sound( ui, LAUNCHER_SOUND_ACCEPT ); return focus; }
             if (input.button == UI_B || input.button == UI_MINUS) { ui_sound( ui, LAUNCHER_SOUND_BACK ); return -1; }
             if (!ui->running) return -1;
@@ -3033,21 +3291,31 @@ static int sh_main_menu( struct launcher *l )
         if (!ui->running) return -1;
         if (open > 1) open = 1;
         sh_draw_root( l );
+        ui_focus_glow_drop();
         sh.hit_count = 0;
         ui_fill( ui, 0, 0, ui->width, ui->height, (SDL_Color){ 6, 9, 13, (Uint8)(160 * open) } );
         x = (int)(-w * (1 - open));
-        ui_fill( ui, x, 0, w, ui->height, SH_SIDE );
+        /* The chosen item's band glides to it, as in every list. */
+        {
+            int target = focus == PAGE_POWER ? ui->height - 90 : 100 + focus * 56;
+            int band = (int)lroundf( ui_glide( ui, UI_GLIDE_SIDE, (float)target ) );
+
+            ui_fill( ui, x, 0, w, ui->height, SH_SIDE );
+            ui_fill( ui, x, band, w, 52, UI_HOVER );
+            ui_fill( ui, x, band, 5, 52, UI_ACCENT );
+        }
         ui_fill( ui, x + w, 0, 1, ui->height, SH_LINE );
         ui_rounded( ui, x + 32, 30, 18, 24, 5, SH_CORK );
         ui_text( ui, ui->normal, x + 60, 42 - TTF_FontHeight( ui->normal ) / 2, "CorkDeck", ui->value );
         for (i = 0, y = 100; i < PAGE_COUNT; i++, y += 56)
         {
-            if (i == PAGE_DIAGNOSTICS && !sh.developer) { y -= 56; continue; }
             if (i == PAGE_POWER) y = ui->height - 90;
-            if (i == focus) ui_rounded( ui, x + 20, y, w - 40, 48, 8, SH_BLUE );
-            ui_text( ui, ui->normal, x + 38, y + (48 - TTF_FontHeight( ui->normal )) / 2, names[i],
-                     i == focus ? (SDL_Color){ 4, 18, 31, 255 } : ui->dim );
-            sh_hit( x + 20, y, w - 40, 48, 3000 + i );
+            static const enum symbol icons[PAGE_COUNT] = { SYMBOL_HOME, SYMBOL_LIBRARY, SYMBOL_DOWNLOADS,
+                SYMBOL_SETTINGS, SYMBOL_TOOLS, SYMBOL_DRIVE, SYMBOL_POWER };
+            draw_symbol( l, icons[i], x + 34, y + 26, i == focus ? 255 : 170 );
+            sh_fit( ui, ui->normal, x + 86, y + (52 - TTF_FontHeight( ui->normal )) / 2, w - 100,
+                    sh_tr( names[i] ), i == focus ? ui->value : ui->text, i == focus );
+            sh_hit( x, y, w, 52, 3000 + i );
         }
         ui_draw_toast( ui );
         ui_present( ui );
@@ -3064,6 +3332,9 @@ static void sh_quick_panel( struct launcher *l )
     Uint32 opened = SDL_GetTicks();
     struct statvfs vfs;
     char free_text[48];
+    int tab = 0, first = 0, ru = sh.language == APP_LANG_RU;
+    float tab_y = -1;   /* the chosen tab's mark glides to it */
+    Uint32 tab_moved = 0;
     int ready = launcher_dlls_is_ready( l->dlls ), online = steam_ui_online();
 
     if (!statvfs( LAUNCHER_DRIVE_C, &vfs ))
@@ -3078,12 +3349,27 @@ static void sh_quick_panel( struct launcher *l )
 
         while (ui_poll( ui, &input ))
         {
-            if (input.button == UI_A && steam_ui_download( &d ) && steam_download_active( d.state ))
+            int rail = ui->width - w - 66;
+            if (input.button == UI_L || input.button == UI_UP) tab = (tab + 2) % 3;
+            else if (input.button == UI_R || input.button == UI_DOWN) tab = (tab + 1) % 3;
+            else if (input.touch == UI_TOUCH_TAP && input.x >= rail && input.x < rail + 66 &&
+                     input.y >= 72 && input.y < 300) tab = (input.y - 72) / 76;
+            else if (tab == 2 && input.button == UI_RIGHT && first + 5 < ui->note_count) first += 5;
+            else if (tab == 2 && input.button == UI_LEFT && first) first -= 5;
+            else if (!tab && input.button == UI_A && steam_ui_download( &d ) && steam_download_active( d.state ))
             {
-                steam_ui_stop();
-                ui_toast( ui, "The download is being cancelled; the unfinished files are removed", 3000 );
+                unsigned int app = d.app_id;
+                if (ui_confirm( ui, sh_tr( "Delete the unfinished download" ),
+                                ru ? "Остановить загрузку и удалить загруженную часть игры?" :
+                                     "Stop downloading and delete the unfinished files?", sh_tr( "Delete" ) ) &&
+                    steam_ui_download( &d ) && d.app_id == app && steam_download_active( d.state ))
+                {
+                    steam_ui_stop();
+                    ui_toast( ui, "The download is being cancelled; the unfinished files are removed", 3000 );
+                }
             }
-            else if (input.button == UI_B || input.button == UI_PLUS || input.touch == UI_TOUCH_TAP)
+            else if (input.button == UI_B || input.button == UI_PLUS ||
+                     (input.touch == UI_TOUCH_TAP && (input.x < rail || input.y >= ui->height - 54)))
             {
                 ui_sound( ui, LAUNCHER_SOUND_BACK );
                 return;
@@ -3093,76 +3379,133 @@ static void sh_quick_panel( struct launcher *l )
         if (!ui->running) return;
         if (open > 1) open = 1;
         sh_draw_root( l );
+        ui_focus_glow_drop();
         ui_fill( ui, 0, 0, ui->width, ui->height, (SDL_Color){ 6, 9, 13, (Uint8)(160 * open) } );
-        x = ui->width - (int)(w * open);
-        ui_fill( ui, x, 0, w, ui->height, SH_SIDE );
+        x = ui->width - (int)((w + 66) * open);
+        ui_fill( ui, x, 0, 66, ui->height, UI_RAIL );
+        {
+            Uint32 now = SDL_GetTicks();
+
+            if (tab_y < 0 || !ui->animations || now - tab_moved > 200) tab_y = 72 + tab * 76;
+            else tab_y = ui_ease( tab_y, 72 + tab * 76, now - tab_moved );
+            tab_moved = now;
+        }
+        ui_fill( ui, x, (int)tab_y, 66, 64, UI_HOVER );
+        ui_fill( ui, x, (int)tab_y, 4, 64, SH_BLUE );
+        draw_symbol( l, SYMBOL_DOWNLOADS, x + 19, 104, tab == 0 ? 255 : 160 );
+        draw_symbol( l, SYMBOL_TOOLS, x + 19, 180, tab == 1 ? 255 : 160 );
+        draw_symbol( l, SYMBOL_LIBRARY, x + 19, 256, tab == 2 ? 255 : 160 );
+        x += 66;
+        ui_fill( ui, x, 0, w, ui->height, UI_CANVAS );
         ui_fill( ui, x - 1, 0, 1, ui->height, SH_LINE );
         y = 34;
-        ui_text( ui, ui->small, x + 26, y, "NOW", ui->dim );
-        y += TTF_FontHeight( ui->small ) + 8;
-        steam_ui_download( &d );
-        active = steam_download_active( d.state );
-        ui_rounded( ui, x + 20, y, w - 40, active ? 104 : 52, 10, SH_PANEL );
-        if (active)
+        active = 0;
+        if (!tab)
         {
-            int percent = d.total ? (int)(d.downloaded * 100 / d.total) : 0;
-
-            snprintf( text, sizeof(text), "%s · %d%%", sh_owned_name( d.app_id ), percent );
-            sh_fit( ui, ui->small, x + 36, y + 12, w - 72, text, ui->text, 0 );
-            ui_rounded( ui, x + 36, y + 44, w - 72, 6, 3, SH_LINE );
-            ui_rounded( ui, x + 36, y + 44, (w - 72) * percent / 100 > 6 ? (w - 72) * percent / 100 : 6, 6, 3, SH_BLUE );
-            snprintf( text, sizeof(text), sh_tr( "%.1f MB/s · A stops it" ), d.bytes_per_second / 1048576.0 );
-            ui_text( ui, ui->small, x + 36, y + 62, text, ui->dim );
-            y += 116;
-        }
-        else
-        {
-            ui_text( ui, ui->small, x + 36, y + 14, "Nothing is downloading", ui->dim );
-            y += 64;
-        }
-        ui_text( ui, ui->small, x + 26, y, "STATE", ui->dim );
-        y += TTF_FontHeight( ui->small ) + 8;
-        ui_rounded( ui, x + 20, y, w - 40, 4 * (TTF_FontHeight( ui->small ) + 8) + 16, 10, SH_PANEL );
-        status = sh_status( &hour, &minute, &battery, &charging );
-        for (i = 0; i < 4; i++)
-        {
-            const char *label = i == 0 ? "Battery" : i == 1 ? "Steam" : i == 2 ? "Free on the card" : "Windows components";
-            SDL_Color color = ui->dim;
-
-            if (i == 0)
+            ui_text( ui, ui->small, x + 26, y, "NOW", ui->dim );
+            y += TTF_FontHeight( ui->small ) + 8;
+            steam_ui_download( &d );
+            active = steam_download_active( d.state );
+            ui_rounded( ui, x + 20, y, w - 40, active ? 104 : 52, 10, SH_PANEL );
+            if (active)
             {
-                if (status & LAUNCHER_STATUS_BATTERY) snprintf( text, sizeof(text), "%d%%%s", battery, charging ? " +" : "" );
-                else snprintf( text, sizeof(text), "%s", sh_tr( "no data" ) );
+                int percent = d.total ? (int)(d.downloaded * 100 / d.total) : 0;
+
+                snprintf( text, sizeof(text), "%s · %d%%", sh_owned_name( d.app_id ), percent );
+                sh_fit( ui, ui->small, x + 36, y + 12, w - 72, text, ui->text, 0 );
+                ui_rounded( ui, x + 36, y + 44, w - 72, 6, 3, SH_LINE );
+                ui_rounded( ui, x + 36, y + 44, (w - 72) * percent / 100 > 6 ? (w - 72) * percent / 100 : 6, 6, 3, SH_BLUE );
+                snprintf( text, sizeof(text), sh_tr( "%.1f MB/s · A stops it" ), d.bytes_per_second / 1048576.0 );
+                ui_text( ui, ui->small, x + 36, y + 62, text, ui->dim );
+                y += 116;
             }
-            else if (i == 1)
-            {
-                snprintf( text, sizeof(text), "%s", sh_tr( online ? "signed in" : "not signed in" ) );
-                if (online) color = SH_GREEN;
-            }
-            else if (i == 2) snprintf( text, sizeof(text), "%s", free_text );
             else
             {
-                snprintf( text, sizeof(text), "%s", sh_tr( ready ? "ready" : "to download" ) );
-                color = ready ? SH_GREEN : SH_AMBER;
+                ui_text( ui, ui->small, x + 36, y + 14, "Nothing is downloading", ui->dim );
+                y += 64;
             }
-            ui_text( ui, ui->small, x + 36, y + 10 + i * (TTF_FontHeight( ui->small ) + 8), label, ui->text );
-            ui_text_right( ui, ui->small, x + w - 36, y + 10 + i * (TTF_FontHeight( ui->small ) + 8), text, color );
-        }
-        y += 4 * (TTF_FontHeight( ui->small ) + 8) + 30;
-        ui_text( ui, ui->small, x + 26, y, "NOTIFICATIONS", ui->dim );
-        y += TTF_FontHeight( ui->small ) + 8;
-        if (!ui->note_count) ui_text( ui, ui->small, x + 36, y + 6, "Nothing yet", ui->dim );
-        for (i = 0; i < ui->note_count && y + 58 < ui->height; i++)
-        {
-            ui_rounded( ui, x + 20, y, w - 40, 52, 10, SH_PANEL );
-            if (ui->notes[i].hour >= 0)
+            ui_text( ui, ui->small, x + 26, y, "STATE", ui->dim );
+            y += TTF_FontHeight( ui->small ) + 8;
+            ui_rounded( ui, x + 20, y, w - 40, 4 * (TTF_FontHeight( ui->small ) + 8) + 16, 10, SH_PANEL );
+            status = sh_status( &hour, &minute, &battery, &charging );
+            for (i = 0; i < 4; i++)
             {
-                snprintf( text, sizeof(text), "%02d:%02d", ui->notes[i].hour, ui->notes[i].minute );
-                ui_text_right( ui, ui->small, x + w - 36, y + 14, text, ui->dim );
+                const char *label = i == 0 ? "Battery" : i == 1 ? "Steam" : i == 2 ? "Free on the card" : "Windows components";
+                SDL_Color color = ui->dim;
+
+                if (i == 0)
+                {
+                    if (status & LAUNCHER_STATUS_BATTERY) snprintf( text, sizeof(text), "%d%%%s", battery, charging ? " +" : "" );
+                    else snprintf( text, sizeof(text), "%s", sh_tr( "no data" ) );
+                }
+                else if (i == 1)
+                {
+                    snprintf( text, sizeof(text), "%s", sh_tr( online ? "signed in" : "not signed in" ) );
+                    if (online) color = SH_GREEN;
+                }
+                else if (i == 2) snprintf( text, sizeof(text), "%s", free_text );
+                else
+                {
+                    snprintf( text, sizeof(text), "%s", sh_tr( ready ? "ready" : "to download" ) );
+                    color = ready ? SH_GREEN : SH_AMBER;
+                }
+                ui_text( ui, ui->small, x + 36, y + 10 + i * (TTF_FontHeight( ui->small ) + 8), label, ui->text );
+                ui_text_right( ui, ui->small, x + w - 36, y + 10 + i * (TTF_FontHeight( ui->small ) + 8), text, color );
             }
-            sh_fit( ui, ui->small, x + 36, y + 14, w - 150, ui->notes[i].text, ui->text, 0 );
-            y += 58;
+            y += 4 * (TTF_FontHeight( ui->small ) + 8) + 30;
         }
+        if (tab == 0 && ui->note_count)
+        {
+            ui_text( ui, ui->small, x + 26, y, ru ? "ПОСЛЕДНЕЕ УВЕДОМЛЕНИЕ" : "LATEST NOTIFICATION", ui->dim );
+            ui_text_wrapped( ui, ui->small, x + 26, y + 36, w - 52, 3, ui->notes[0].text, ui->text, 0 );
+        }
+        else if (tab == 1)
+        {
+            static const char *keys[][3] = {
+                { "−", "Open the main menu", "Открыть главное меню" },
+                { "Y", "Search the library", "Поиск по библиотеке" },
+                { "L / R", "Switch tabs", "Переключить вкладку" },
+                { "−  +  R3", "Press the right stick with Minus to open the keyboard.", "Нажмите правый стик вместе с минусом для вызова клавиатуры." },
+                { "+  and  −", "Save first. Hold Plus and Minus for 1 second to quit the game.", "Сохранитесь. Удерживайте плюс и минус 1 секунду для выхода из игры." }
+            };
+            ui_text( ui, ui->small, x + 26, y, ru ? "В ОБОЛОЧКЕ" : "IN CORKDECK", ui->dim );
+            y += 38;
+            for (i = 0; i < 5; i++)
+            {
+                if (i == 3)
+                {
+                    ui_text( ui, ui->small, x + 26, y, ru ? "В ИГРЕ" : "IN GAME", ui->dim );
+                    y += 38;
+                }
+                ui_text( ui, ui->small, x + 26, y, i == 4 && ru ? "+  и  −" : keys[i][0], SH_BLUE );
+                ui_text_wrapped( ui, ui->small, x + 26, y + 28, w - 52, 4, keys[i][1 + ru], ui->text, 0 );
+                y += i < 3 ? 78 : 144;
+            }
+        }
+        else if (tab == 2)
+        {
+            ui_text( ui, ui->small, x + 26, y, "NOTIFICATIONS", ui->dim );
+            y += 40;
+            if (!ui->note_count) ui_text( ui, ui->small, x + 26, y, "Nothing yet", ui->dim );
+            for (i = first; i < ui->note_count && i < first + 5; i++, y += 108)
+            {
+                ui_fill( ui, x + 20, y, w - 40, 100, SH_PANEL );
+                if (ui->notes[i].hour >= 0)
+                {
+                    snprintf( text, sizeof(text), "%02d:%02d", ui->notes[i].hour, ui->notes[i].minute );
+                    ui_text( ui, ui->small, x + 32, y + 6, text, ui->dim );
+                }
+                ui_text_wrapped( ui, ui->small, x + 32, y + 32, w - 64, 2, ui->notes[i].text, ui->text, 0 );
+            }
+            if (ui->note_count > 5)
+            {
+                snprintf( text, sizeof(text), "←  %d / %d  →", first / 5 + 1, (ui->note_count + 4) / 5 );
+                ui_text( ui, ui->small, x + 26, y, text, ui->dim );
+            }
+        }
+        ui_fill( ui, x, ui->height - 54, w, 1, SH_LINE );
+        ui_text( ui, ui->small, x + 22, ui->height - 38, ru ? "L / R   Вкладки" : "L / R   Tabs", ui->dim );
+        ui_text_right( ui, ui->small, x + w - 22, ui->height - 38, ru ? "B   Закрыть" : "B   Close", ui->text );
         ui_present( ui );
         ui_wait( ui );
         if (open < 1 || active) ui->deadline = SDL_GetTicks() + (active ? 500 : 0);
@@ -3221,6 +3564,22 @@ static int sh_attention( struct launcher *l, char lines[4][200], int actions[4],
     return count;
 }
 
+static void sh_search_hint( struct launcher *l )
+{
+    struct ui *ui = &l->ui;
+    int x = 464, lit = sh.at_search;
+    SDL_Color ink = lit ? UI_CANVAS : ui->text, back = lit ? ui->value : UI_BAR;
+
+    /* Reached with Up from the top of a page: it lights up like a button. */
+    if (lit) ui_rounded( ui, x - 18, 12, 388, 40, 20, ui->value );
+    ui_fill_circle( ui, x, 30, 10, ink );
+    ui_fill_circle( ui, x, 30, 7, back );
+    for (int i = 0; i < 9; i++) ui_fill( ui, x + 6 + i, 36 + i, 3, 3, ink );
+    sh_fit( ui, ui->small, x + 29, 19, 330, l->search[0] ? l->search :
+            (sh.language == APP_LANG_RU ? "Поиск по библиотеке" : "Search your library"), lit ? UI_CANVAS : ui->dim, lit );
+    sh_hit( x - 16, 0, 388, 63, 3999 );
+}
+
 static void sh_draw_home( struct launcher *l )
 {
     struct ui *ui = &l->ui;
@@ -3232,6 +3591,7 @@ static void sh_draw_home( struct launcher *l )
 
     sh_frame_begin( l );
     sh_top( l, sh_tr( "Home" ), NULL );
+    sh_search_hint( l );
     recents = l->history_count < 4 ? l->history_count : 4;
     for (i = 0; i < l->program_count && favorite_count < 5; i++)
         if (!l->programs[i].removed && l->programs[i].favorite) favorites[favorite_count++] = i;
@@ -3242,7 +3602,8 @@ static void sh_draw_home( struct launcher *l )
     if (sh.home_row == 1 && sh.home_col >= favorite_count + attention)
         sh.home_col = favorite_count + attention ? favorite_count + attention - 1 : 0;
 
-    ui_text( ui, ui->small, SH_MARGIN, SH_TOP + 18, "RECENT", ui->dim );
+    ui_gradient( ui, 0, 64, ui->width, 375, (SDL_Color){ 40, 53, 69, 255 }, UI_CANVAS, 0 );
+    ui_text( ui, ui->small, SH_MARGIN, SH_TOP + 10, "RECENT", ui->text );
     if (!recents)
     {
         ui_text( ui, ui->large, SH_MARGIN, 190, "Nothing has been started yet", ui->value );
@@ -3255,27 +3616,79 @@ static void sh_draw_home( struct launcher *l )
         int shown = sh.home_row == 0 ? sh.home_col : 0, index = l->history[shown];
         struct program *p = &l->programs[index];
         struct app_record *record = sh_record( l, index );
-        int tx = SH_MARGIN + 198 + 28, ty = 232;
+        int cx = SH_MARGIN;
+        /* Each card's width now: the chosen one opens out to the wide picture,
+         * the one left closes back to a cover. */
+        static float widths[LAUNCHER_MAX_ENTRIES];
+        static Uint32 moved;
+        Uint32 now = SDL_GetTicks(), dt = now - moved;
 
-        sh_card( l, l->history[0], (SDL_Rect){ SH_MARGIN, 124, 198, 297 }, sh.home_row == 0 && sh.home_col == 0, 4000 );
-        sh_fit( ui, ui->large, tx, ty, 370, p->title, ui->value, 0 );
-        ty += TTF_FontHeight( ui->large ) + 8;
+        moved = now;
+        request_art( l, index, ART_HERO );
+        for (i = 0; i < recents; i++)
+        {
+            int item = l->history[i], target = i == shown ? 604 : 173, w;
+            struct program *q = &l->programs[item];
+
+            if (!ui->animations || dt > 200 || widths[i] < 173) widths[i] = target;
+            else widths[i] = ui_ease( widths[i], target, dt );
+            w = (int)lroundf( widths[i] );
+            if (w > 180)
+            {
+                SDL_Rect wide = { cx, 118, w, 260 };
+
+                if (i != shown) request_art( l, item, ART_HERO );
+                if (q->hero_icon)
+                {
+                    int tw, th;
+                    SDL_QueryTexture( q->hero_icon, NULL, NULL, &tw, &th );
+                    SDL_Rect crop = { 0, 0, tw, th };
+                    if (tw * wide.h > th * wide.w) crop.w = th * wide.w / wide.h;
+                    else crop.h = tw * wide.h / wide.w;
+                    crop.x = (tw - crop.w) / 2;
+                    crop.y = (th - crop.h) / 2;
+                    ui_rounded_texture( ui, q->hero_icon, &crop, wide, 3, ui->value );
+                }
+                else
+                {
+                    /* A cover stands in, never a program's own icon blown up. */
+                    request_art( l, item, ART_PORTRAIT );
+                    if (q->icon && q->icon_is_art) draw_cover( ui, q, wide, 3, 156, 255 );
+                    else ui_gradient( ui, cx, 118, w, 260, UI_HOVER, UI_RAIL, 1 );
+                    ui_gradient( ui, cx, 118, w, 260, (SDL_Color){ 6, 12, 20, 20 }, UI_CANVAS, 0 );
+                    if (w > 400) sh_fit( ui, ui->large, cx + 30, 270, w - 64, q->title, ui->value, 1 );
+                }
+                sh_hit( cx, 118, w, 260, 4000 + i );
+            }
+            else sh_card( l, item, (SDL_Rect){ cx, 118, 173, 260 }, 0, 4000 + i );
+            if (i == shown && sh.home_row == 0 && !sh.at_search) sh_focus_ring( ui, cx, 118, w, 260, 3 );
+            cx += w + 18;
+        }
+        ui_fill( ui, SH_MARGIN, 393, 43, 43, p->missing ? SH_AMBER : SH_GREEN_D );
+        for (i = 0; i < 15; i++) ui_fill( ui, SH_MARGIN + 15 + i, 401 + i, 1, 29 - 2 * i, ui->value );
+        sh_fit( ui, ui->normal, SH_MARGIN + 60, 396, 446, p->title, ui->value, 1 );
         if (record->seconds)
             snprintf( text, sizeof(text), "%s · %s", sh_date( record->last_start, date, sizeof(date) ),
                       sh_duration( record->seconds, length, sizeof(length) ) );
         else snprintf( text, sizeof(text), "%s", sh_tr( "No session recorded yet" ) );
-        sh_fit( ui, ui->small, tx, ty, 370, text, ui->dim, 0 );
-        ty += TTF_FontHeight( ui->small ) + 12;
-        x = tx;
-        x += sh_chip( ui, x, ty, sh_tr( p->missing ? "File missing" : "Ready to start" ), p->missing ? SH_AMBER : SH_GREEN );
-        x += sh_chip( ui, x, ty, sh_is_steam( l, index ) ? "Steam" : sh_tr( "Local" ), ui->dim );
-        sh_chip( ui, x, ty, p->machine == 0x8664 ? "x64" : p->machine == 0x014c ? "x86" : "ARM64", ui->dim );
-        for (i = 1; i < recents; i++)
-            sh_card( l, l->history[i], (SDL_Rect){ 668 + (i - 1) * 176, 187, 156, 234 },
-                     sh.home_row == 0 && sh.home_col == i, 4000 + i );
+        sh_fit( ui, ui->small, SH_MARGIN + 520, 402, 360, text, ui->dim, 0 );
+        x = SH_MARGIN + 900;
+        x += sh_chip( ui, x, 399, sh_tr( p->missing ? "File missing" : "Ready to start" ), p->missing ? SH_AMBER : SH_GREEN );
+        sh_chip( ui, x, 399, sh_is_steam( l, index ) ? "Steam" : sh_tr( "Local" ), ui->dim );
+        sh_hit( SH_MARGIN, 392, 510, 46, 4000 + shown );
+        {
+            /* The line of the chosen one comes out of the page as it changes. */
+            static int last = -1;
+            static Uint32 changed;
+            float e;
+
+            if (index != last) { last = index; changed = SDL_GetTicks(); }
+            e = ui_progress( ui, changed, 220 );
+            if (e < 1) ui_fill( ui, 0, 388, ui->width, 54, (SDL_Color){ 14, 20, 27, (Uint8)(255 * (1 - e)) } );
+        }
     }
 
-    ui_text( ui, ui->small, SH_MARGIN, 448, favorite_count ? "FAVOURITES" : "NEEDS ATTENTION", ui->dim );
+    ui_text( ui, ui->small, SH_MARGIN, 448, favorite_count ? "FAVOURITES" : attention ? "NEEDS ATTENTION" : "STATE", ui->dim );
     for (i = 0; i < favorite_count; i++)
         sh_card( l, favorites[i], (SDL_Rect){ SH_MARGIN + i * 124, 480, 108, 162 },
                  sh.home_row == 1 && sh.home_col == i, 4100 + i );
@@ -3289,10 +3702,10 @@ static void sh_draw_home( struct launcher *l )
         {
             int focused = sh.home_row == 1 && sh.home_col == favorite_count + i, y = 487 + i * line;
 
-            if (focused) ui_rounded( ui, x + 6, y, w - 12, line, 8, SH_PANEL2 );
+
             ui_fill_circle( ui, x + 24, y + line / 2, 5, colors[i] );
             sh_fit( ui, ui->small, x + 42, y + (line - TTF_FontHeight( ui->small )) / 2, w - 60, lines[i], ui->text, focused );
-            if (focused) sh_focus_ring( ui, x + 6, y, w - 12, line, 8 );
+            if (focused) ui_focus_glow( ui, x + 6, y, w - 12, line );
             sh_hit( x + 6, y, w - 12, line, 4100 + favorite_count + i );
         }
     }
@@ -3310,23 +3723,63 @@ static void sh_draw_library( struct launcher *l )
     static const struct ui_hint hints[] = { { UI_ZL, "" }, { UI_ZR, "Page" }, { UI_Y, "Search" }, { UI_X, "Actions" },
                                             { UI_B, "Home" }, { UI_A, "Open" } };
     char text[200];
-    int i, x = SH_MARGIN, y = SH_TOP + 14, columns = sh.list_view ? 1 : 7, rows_visible = sh.list_view ? 8 : 2;
-    int first_row, w;
+    int i, x = SH_MARGIN, y = SH_TOP + 14, columns = sh.list_view ? 1 : 5, rows_visible = sh.list_view ? 8 : 1;
+    int first_row, w, step = sh.list_view ? 62 : 336 + 22, scrolled;
 
     sh_frame_begin( l );
     snprintf( text, sizeof(text), "%s · %d", sh_tr( "Library" ), sh.count );
-    sh_top( l, text, l->search[0] ? l->search : NULL );
-    for (i = 0; i < TAB_COUNT; i++)
+    sh_top( l, text, NULL );
+    sh_search_hint( l );
+    ui_gradient( ui, 0, 64, ui->width, 515, UI_RAIL, UI_CANVAS, 0 );
+    ui_fill( ui, 0, 64, ui->width, 70, UI_RAIL );
     {
-        const char *name = i == TAB_CATEGORY && sh.category[0] ? sh.category : sh_tr( tabs[i] );
+        /* The white pill of the chosen tab slides to it, and what the tab shows
+         * comes in from the side it was moved to. */
+        static float pill_x = -1, pill_w;
+        static Uint32 moved;
+        int tab_x[TAB_COUNT], tab_w[TAB_COUNT];
+        Uint32 now = SDL_GetTicks();
 
-        w = ui_text_width( ui, ui->small, name ) + 30;
-        if (i == sh.tab) ui_rounded( ui, x, y, w, 38, 6, ui->text );
-        ui_text( ui, ui->small, x + 15, y + (38 - TTF_FontHeight( ui->small )) / 2, name,
-                 i == sh.tab ? (SDL_Color){ 14, 20, 27, 255 } : ui->dim );
-        if (!sh.zone && sh.tool == 0 && i == sh.tab) sh_focus_ring( ui, x, y, w, 38, 19 );
-        sh_hit( x, y, w, 38, 5000 + i );
-        x += w + 6;
+        for (i = 0; i < TAB_COUNT; i++)
+        {
+            const char *name = i == TAB_CATEGORY && sh.category[0] ? sh.category : sh_tr( tabs[i] );
+
+            w = ui_text_width( ui, ui->small, name ) + 26;
+            if (w > 158) w = 158;
+            tab_x[i] = x;
+            tab_w[i] = w;
+            x += w + 6;
+        }
+        if (sh.tab != sh.shown_tab)
+        {
+            sh.tab_direction = sh.tab > sh.shown_tab ? 1 : -1;
+            sh.tab_changed = now;
+            sh.shown_tab = sh.tab;
+        }
+        if (pill_x < 0 || !ui->animations || now - moved > 200)
+        {
+            pill_x = tab_x[sh.tab];
+            pill_w = tab_w[sh.tab];
+        }
+        else
+        {
+            pill_x = ui_ease( pill_x, tab_x[sh.tab], now - moved );
+            pill_w = ui_ease( pill_w, tab_w[sh.tab], now - moved );
+        }
+        moved = now;
+        /* No frame here: the pill is white while the tabs have focus, quiet while the list has it. */
+        ui_rounded( ui, (int)pill_x, y, (int)pill_w, 38, 19, !sh.zone && !sh.at_search && sh.tool == 0 ? ui->value : SH_PANEL2 );
+        for (i = 0; i < TAB_COUNT; i++)
+        {
+            const char *name = i == TAB_CATEGORY && sh.category[0] ? sh.category : sh_tr( tabs[i] );
+            /* Dark on the pill, light off it, as the pill passes. */
+            int on = !sh.zone && !sh.at_search && sh.tool == 0 &&
+                     pill_x < tab_x[i] + tab_w[i] / 2 && pill_x + pill_w > tab_x[i] + tab_w[i] / 2;
+
+            sh_fit( ui, ui->small, tab_x[i] + 13, y + (38 - TTF_FontHeight( ui->small )) / 2, tab_w[i] - 24, name,
+                    on ? UI_CANVAS : ui->text, i == sh.tab );
+            sh_hit( tab_x[i], y, tab_w[i], 38, 5000 + i );
+        }
     }
     x = ui->width - SH_MARGIN;
     for (i = 2; i >= 1; i--)
@@ -3335,9 +3788,12 @@ static void sh_draw_library( struct launcher *l )
 
         w = ui_text_width( ui, ui->small, name ) + 28;
         x -= w;
-        ui_rounded( ui, x, y, w, 38, 8, SH_PANEL );
-        ui_text( ui, ui->small, x + 14, y + (38 - TTF_FontHeight( ui->small )) / 2, name, ui->dim );
-        if (!sh.zone && sh.tool == i) sh_focus_ring( ui, x, y, w, 38, 8 );
+        {
+            int lit = !sh.zone && !sh.at_search && sh.tool == i;
+
+            ui_rounded( ui, x, y, w, 38, 8, lit ? ui->value : SH_PANEL );
+            ui_text( ui, ui->small, x + 14, y + (38 - TTF_FontHeight( ui->small )) / 2, name, lit ? UI_CANVAS : ui->dim );
+        }
         sh_hit( x, y, w, 38, 5100 + i );
         x -= 10;
     }
@@ -3355,21 +3811,49 @@ static void sh_draw_library( struct launcher *l )
         ui_text( ui, ui->large, SH_MARGIN, y + 60, title, ui->value );
         ui_text_wrapped( ui, ui->small, SH_MARGIN, y + 60 + TTF_FontHeight( ui->large ) + 12, 820, 3, detail, ui->dim, 0 );
     }
+    SDL_Rect shelf = { 0, y - 8, ui->width, ui->height - 58 - y + 8 };
+    float came = ui_progress( ui, sh.tab_changed, 240 );
+    int slide = (int)((1 - came) * 90) * sh.tab_direction;
+
+    if (slide)
+    {
+        SDL_Rect view = { slide, 0, ui->width, ui->height };
+
+        SDL_RenderSetViewport( ui->renderer, &view );
+        shelf.x -= slide;
+    }
+    SDL_RenderSetClipRect( ui->renderer, &shelf );
     first_row = sh.selection / columns;
     if (first_row < sh.top) sh.top = first_row;
     if (first_row >= sh.top + rows_visible) sh.top = first_row - rows_visible + 1;
-    for (i = sh.top * columns; i < sh.count && i < (sh.top + rows_visible + (sh.list_view ? 0 : 1)) * columns; i++)
+    /* The rows slide up and down to the one shown, rather than being swapped. */
+    {
+        static float scroll;
+        static Uint32 moved;
+        static int view = -1, tab = -1;
+        Uint32 now = SDL_GetTicks();
+        int target = sh.top * step;
+
+        if (!ui->animations || view != sh.list_view || tab != sh.tab || now - moved > 200) scroll = target;
+        else scroll = ui_ease( scroll, target, now - moved );
+        moved = now;
+        view = sh.list_view;
+        tab = sh.tab;
+        scrolled = (int)lroundf( scroll );
+    }
+    for (i = scrolled / step * columns;
+         i < sh.count && i < (scrolled / step + rows_visible + (sh.list_view ? 1 : 2)) * columns; i++)
     {
         int focused = sh.zone && i == sh.selection, item = sh.items[i];
 
         if (sh.list_view)
         {
-            int ry = y + (i - sh.top) * 62;
+            int ry = y + i * 62 - scrolled;
             const char *state = item < 0 ? "Not installed" : l->programs[item].missing ? "File missing"
                                 : sh_is_steam( l, item ) ? "Steam" : "Local";
             char length[48];
 
-            ui_rounded( ui, SH_MARGIN, ry, ui->width - 2 * SH_MARGIN, 56, 8, focused ? SH_PANEL2 : SH_PANEL );
+            ui_rounded( ui, SH_MARGIN, ry, ui->width - 2 * SH_MARGIN, 56, 8, SH_PANEL );
             sh_fit( ui, ui->small, SH_MARGIN + 18, ry + (56 - TTF_FontHeight( ui->small )) / 2, 620,
                          sh_item_title( l, item ), item < 0 ? ui->dim : ui->text, focused );
             if (item >= 0 && sh_record( l, item )->seconds)
@@ -3377,18 +3861,26 @@ static void sh_draw_library( struct launcher *l )
                                sh_duration( sh_record( l, item )->seconds, length, sizeof(length) ), ui->dim );
             ui_text_right( ui, ui->small, ui->width - SH_MARGIN - 18, ry + (56 - TTF_FontHeight( ui->small )) / 2, state,
                            item >= 0 && l->programs[item].missing ? SH_AMBER : ui->dim );
-            if (focused) sh_focus_ring( ui, SH_MARGIN, ry, ui->width - 2 * SH_MARGIN, 56, 8 );
+            if (focused) ui_focus_glow( ui, SH_MARGIN, ry, ui->width - 2 * SH_MARGIN, 56 );
             sh_hit( SH_MARGIN, ry, ui->width - 2 * SH_MARGIN, 56, 6000 + i );
         }
         else
         {
-            int cw = 150, ch = 225, gap = 17, column = i % columns, row = i / columns - sh.top;
-            SDL_Rect r = { SH_MARGIN + column * (cw + gap), y + row * (ch + 22), cw, ch };
+            int cw = 224, ch = 336, gap = 16, column = i % columns, row = i / columns;
+            SDL_Rect r = { SH_MARGIN + column * (cw + gap), y + row * (ch + 22) - scrolled, cw, ch };
 
-            if (r.y + 40 > ui->height - 44) continue;
+            /* The shelf's clip cuts a row coming in; only what is past the footer is left out. */
+            if (r.y >= ui->height - 58) continue;
             sh_card( l, item, r, focused, 6000 + i );
         }
     }
+    SDL_RenderSetClipRect( ui->renderer, NULL );
+    if (slide)
+    {
+        SDL_RenderSetViewport( ui->renderer, NULL );
+        ui_fill( ui, 0, shelf.y, ui->width, shelf.h, (SDL_Color){ 14, 20, 27, (Uint8)(200 * (1 - came)) } );
+    }
+    ui_fill( ui, 0, ui->height - 58, ui->width, 58, UI_BAR );
     ui_hints_right( ui, hints, 6, ui->width - SH_MARGIN, UI_FOOTER_Y - 6 );
     ui_draw_toast( ui );
 }
@@ -3642,6 +4134,24 @@ static int shell_run( struct launcher *l, char *target, size_t size )
     ui_start_screen( ui );
     while (ui_begin_frame( ui ))
     {
+#ifdef __SWITCH__
+        const char *version = corkdeck_pending_update();
+        if (version)
+        {
+            char question[256];
+            int ru = sh.language == APP_LANG_RU;
+            snprintf( question, sizeof(question), ru ?
+                      "CorkDeck %s загружен. Установить обновление и перезапустить приложение?" :
+                      "CorkDeck %s is ready. Install now and restart the app?", version );
+            if (ui_confirm( ui, ru ? "Обновление CorkDeck" : "CorkDeck update", question,
+                            ru ? "Перезапустить" : "Restart" ))
+            {
+                l->options->update_restart = 1;
+                break;
+            }
+            ui_start_screen( ui );
+        }
+#endif
         if (l->prerequisite_target[0])
         {
             struct program prerequisite;
@@ -3659,14 +4169,16 @@ static int shell_run( struct launcher *l, char *target, size_t size )
         sh_art_pump( l );
         while (ui_poll( ui, &input ))
         {
-            int columns = sh.list_view ? 1 : 7, page_rows = sh.list_view ? 8 : 2, destination = -2, item = -1000;
+            int columns = sh.list_view ? 1 : 5, page_rows = sh.list_view ? 8 : 2, destination = -2, item = -1000;
             int recents = l->history_count < 4 ? l->history_count : 4;
 
             if (input.touch == UI_TOUCH_TAP)
             {
                 int code = sh_hit_at( input.x, input.y );
 
-                if (code >= 6000) { sh.zone = 1; if (sh.selection == code - 6000) input.button = UI_A; else sh.selection = code - 6000; }
+                if (code == 3999) { sh_search( l ); continue; }
+                if (code >= 6000 && input.y < ui->height - 58) { sh.zone = 1; if (sh.selection == code - 6000) input.button = UI_A; else sh.selection = code - 6000; }
+                else if (code >= 6000) continue;
                 else if (code >= 5100) { sh.zone = 0; sh.tool = code - 5100; input.button = UI_A; }
                 else if (code >= 5000) { sh.tab = code - 5000; sh.zone = 0; sh.tool = 0; sh.selection = sh.top = 0; sh_rebuild( l, -1 ); }
                 else if (code >= 4100) { if (sh.home_row == 1 && sh.home_col == code - 4100) input.button = UI_A; sh.home_row = 1; sh.home_col = code - 4100; }
@@ -3690,6 +4202,14 @@ static int shell_run( struct launcher *l, char *target, size_t size )
             }
             else if (sh.zone && sh.selection < sh.count) item = sh.items[sh.selection];
 
+            /* The search in the top bar: A opens it, Down (or B) comes back to the page. */
+            if (sh.at_search && input.button)
+            {
+                if (input.button == UI_A) { sh.at_search = 0; ui_sound( ui, LAUNCHER_SOUND_ACCEPT ); sh_search( l ); continue; }
+                if (input.button == UI_DOWN || input.button == UI_B) { sh.at_search = 0; ui_sound( ui, LAUNCHER_SOUND_MOVE ); continue; }
+                if (input.button == UI_UP || input.button == UI_LEFT || input.button == UI_RIGHT) continue;
+                sh.at_search = 0;
+            }
             switch (input.button)
             {
             case UI_LEFT:
@@ -3703,8 +4223,9 @@ static int shell_run( struct launcher *l, char *target, size_t size )
                 else if (sh.selection % columns != columns - 1 && sh.selection + 1 < sh.count) sh.selection++;
                 break;
             case UI_UP:
-                if (sh.page == PAGE_HOME) sh.home_row = 0;
+                if (sh.page == PAGE_HOME) { if (sh.home_row == 0) sh.at_search = 1; sh.home_row = 0; }
                 else if (sh.zone && sh.selection >= columns) sh.selection -= columns;
+                else if (!sh.zone) sh.at_search = 1;
                 else sh.zone = 0;
                 break;
             case UI_DOWN:
@@ -3720,7 +4241,15 @@ static int shell_run( struct launcher *l, char *target, size_t size )
                 {
                     int next = sh.tab + (input.button == UI_L ? -1 : 1);
 
-                    if (next >= 0 && next < TAB_COUNT) { sh.tab = next; sh.selection = sh.top = 0; sh_rebuild( l, -1 ); }
+                    /* The bumpers change the tab and leave the focus in the list, as SteamOS does. */
+                    if (next >= 0 && next < TAB_COUNT)
+                    {
+                        sh.tab = next;
+                        sh.selection = sh.top = 0;
+                        sh_rebuild( l, -1 );
+                        sh.zone = sh.count ? 1 : 0;
+                        sh.tool = 0;
+                    }
                 }
                 break;
             case UI_ZL:
@@ -3798,7 +4327,6 @@ static int shell_run( struct launcher *l, char *target, size_t size )
                 else if (destination == PAGE_SETTINGS) sh_settings_screen( l, NULL );
                 else if (destination == PAGE_MAINTENANCE) sh_maintenance( l );
                 else if (destination == PAGE_STORAGE && sh_storage( l, target, size )) { sh_art_stop(); ui->global_key = NULL; return 1; }
-                else if (destination == PAGE_DIAGNOSTICS) sh_diagnostics( l );
                 else if (destination == PAGE_POWER && sh_power( l )) { sh_art_stop(); ui->global_key = NULL; return 0; }
                 rebuild_lists( l, -1 );
                 sh_rebuild( l, -1 );

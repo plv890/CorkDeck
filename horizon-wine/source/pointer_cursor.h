@@ -57,8 +57,8 @@ static inline void pointer_cursor_place( struct pointer_cursor *c, double x, dou
 
 /* Move by the stick deflection (libnx axes: y up) held for elapsed_ns.
  * Returns nonzero when the whole-pixel position changed. */
-static inline int pointer_cursor_step( struct pointer_cursor *c, int stick_x, int stick_y,
-                                       unsigned long long elapsed_ns )
+static inline int pointer_cursor_scaled_step( struct pointer_cursor *c, int stick_x, int stick_y,
+                                              unsigned long long elapsed_ns, double scale )
 {
     int old_x = (int)c->x, old_y = (int)c->y;
     double dx = stick_x, dy = -(double)stick_y;
@@ -68,13 +68,19 @@ static inline int pointer_cursor_step( struct pointer_cursor *c, int stick_x, in
     if (elapsed_ns > POINTER_CURSOR_MAX_STEP_NS) elapsed_ns = POINTER_CURSOR_MAX_STEP_NS;
     tilt = (deflection - POINTER_CURSOR_DEAD_ZONE) / (POINTER_CURSOR_STICK_MAX - POINTER_CURSOR_DEAD_ZONE);
     if (tilt > 1) tilt = 1;
-    distance = POINTER_CURSOR_SPEED * tilt * tilt * (double)elapsed_ns / 1e9;
+    distance = POINTER_CURSOR_SPEED * scale * tilt * tilt * (double)elapsed_ns / 1e9;
     dx = dx / deflection * distance;
     dy = dy / deflection * distance;
     c->motion_x += dx;
     c->motion_y += dy;
     pointer_cursor_place( c, c->x + dx, c->y + dy );
     return (int)c->x != old_x || (int)c->y != old_y;
+}
+
+static inline int pointer_cursor_step( struct pointer_cursor *c, int stick_x, int stick_y,
+                                       unsigned long long elapsed_ns )
+{
+    return pointer_cursor_scaled_step( c, stick_x, stick_y, elapsed_ns, 1.0 );
 }
 
 /* The program moved the cursor to x, y (SetCursorPos) after Wine was last

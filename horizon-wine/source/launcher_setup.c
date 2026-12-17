@@ -346,11 +346,9 @@ int launcher_setup_run(struct ui *ui, const struct wine_nx_launcher_options *opt
         if (selected < top) top = selected;
         if (selected >= top + 4) top = selected - 3;
         ui_background(ui);
-        ui_gradient(ui, 0, 0, ui->width, ui->height, (SDL_Color){3, 6, 10, 156},
-                    (SDL_Color){3, 6, 10, 20}, 1);
-        ui_rounded(ui, 166, 78, 960, 584, 26, (SDL_Color){0, 0, 0, 120});
-        ui_rounded(ui, 160, 68, 960, 584, 26, (SDL_Color){ 24, 33, 44, 250 });
-        ui_outline(ui, 160, 68, 960, 584, 26, 2, (SDL_Color){ 58, 76, 98, 255 } );
+        ui_fill(ui, 0, 64, 396, ui->height - 122, UI_RAIL);
+        ui_fill(ui, 0, 64, ui->width, 116, UI_TILE);
+        ui_fill(ui, 0, 178, ui->width * (step + 1) / STEP_COUNT, 3, UI_ACCENT);
         (void)logo;
         ui_text(ui, ui->large, 196, 91, "First set-up", ui->value);
         ui_text(ui, ui->small, 196, 134, "Prepare CorkDeck for your console", ui->dim);

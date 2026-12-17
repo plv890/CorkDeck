@@ -101,7 +101,7 @@ clang -std=gnu11 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined -fno-
 
 
 card="$build/card/sdmc:"
-mkdir -p "$card/switch/wine/drive_c/openttd" "$card/games/deep/er/still"
+mkdir -p "$card/switch/wine/config" "$card/switch/wine/drive_c/openttd" "$card/games/deep/er/still"
 ln -s "$notepad" "$card/switch/wine/drive_c/"
 ln -s "$notepad" "$card/switch/wine/drive_c/7zr.exe"
 ln -s "$notepad" "$card/switch/wine/drive_c/openttd/openttd.exe"
@@ -198,11 +198,81 @@ wait 10
 key minus
 wait 12
 shot $shots/main-menu.png
+key down
+key down
+key down
+key down
+key a
+wait 10
+shot $shots/maintenance.png
+key r
+wait 10
+shot $shots/maintenance-steam.png
+key b
+wait 8
+key minus
+wait 12
+key down
+key down
+key down
+key a
+wait 10
+key up
+key up
+key right
+key a
+wait 8
+shot $shots/diagnostics.png
+key down
+key down
+key down
+key down
+key down
+key down
+key down
+key down
+key down
+wait 6
+shot $shots/diagnostics-last.png
+key up
+key up
+key up
+key up
+key up
+key up
+key up
+key up
+key up
+key a
+key b
+key up
+key right
+key down
+key down
+key down
+key down
+key down
+key down
+key down
+wait 8
+shot $shots/global-controls.png
+key a
+wait 8
+shot $shots/shared-keys.png
+key b
+wait 6
+key b
 key b
 wait 8
 key plus
 wait 12
 shot $shots/quick-panel.png
+key down
+wait 6
+shot $shots/quick-help.png
+key down
+wait 6
+shot $shots/quick-notes.png
 key b
 wait 8
 key r
@@ -222,6 +292,27 @@ shot $shots/page-settings.png
 key down
 key down
 wait 6
+key right
+key down
+key down
+key down
+key down
+key down
+wait 6
+key right
+wait 6
+shot $shots/controls-slider.png
+key a
+wait 5
+key x
+wait 10
+shot $shots/setting-details.png
+key b
+wait 5
+key y
+wait 5
+key b
+wait 5
 key b
 wait 8
 key x
@@ -233,6 +324,7 @@ key b
 wait 8
 SCRIPT
 shell walk "$build/card" --carousel-fixture
+grep -q '"developer-mode": false' "$card/switch/wine/config/settings.json"
 said walk "[LAUNCHER] 8 catalog games (8 registered, 8 shown)"
 said walk "launcher returned 0 target ''"
 echo "launcher host run: Home, main menu, quick panel, library, page, settings and management passed"

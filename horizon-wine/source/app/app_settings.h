@@ -60,6 +60,8 @@ enum app_setting
     APP_SET_KEYBOARD_ON_FOCUS,
     APP_SET_CONTROLLER_VIBRATION,
     APP_SET_DINPUT_GAMEPAD,
+    APP_SET_BUTTON_LAYOUT,
+    APP_SET_MOUSE_SENSITIVITY,
     APP_SET_MOUSE_CURSOR,
     /* Diagnostics */
     APP_SET_DEVELOPER,
@@ -123,7 +125,7 @@ enum app_setting_reason
     APP_REASON_COUNT
 };
 
-#define APP_SETTING_CHOICES 8
+#define APP_SETTING_CHOICES 12
 #define APP_SETTING_TEXT    32
 
 struct app_setting_choice
@@ -205,5 +207,8 @@ const char *app_setting_value_label( const struct app_settings *settings, enum a
  * layer or the file model is full. */
 int app_settings_set_profile( struct launcher_kv *profile, enum app_setting id, int choice, const char *text );
 int app_settings_set_global( struct wine_nx_config *global, enum app_setting id, int choice );
+/* What a program's file leaves to the general settings, written into it as the
+ * general settings say, for the code that reads the file's keys by name. */
+void app_settings_fill_profile( struct launcher_kv *profile, const struct wine_nx_config *global );
 
 #endif

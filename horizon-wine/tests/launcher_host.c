@@ -403,7 +403,7 @@ static void on_frame( SDL_Renderer *renderer )
             wait_frames = x;
             return;
         }
-        if (sscanf( line, "shot %255s", arg ) == 1)
+        if (sscanf( line, "shot %255[^\r\n]", arg ) == 1)
         {
             save_png( renderer, arg );
             continue;

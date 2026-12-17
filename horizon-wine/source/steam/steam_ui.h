@@ -8,8 +8,6 @@ struct steam_launcher_adapter {
     int (*register_executable)(void *,const char *,const char *);
     int (*choose_executable)(void *,char *,unsigned int);
     int (*unregister_directory)(void *,const char *);
-    void (*draw_header)(void *,int section,int focused);
-    int (*header_hit)(void *,int x,int y);
     /* Queue one transient executable for the unchanged launcher, no catalog entry. */
     int (*launch_prerequisite)(void *,const char *);
 };
@@ -18,8 +16,9 @@ int steam_ui_language_picker(struct ui *,const char *current);
 /* Filtered per-install choice; returns 0 on Back or no recognized options. */
 int steam_ui_install_language_picker(struct ui *,uint64_t available,char out[32]);
 void steam_ui_settings(struct ui *,const char *runtime_dir);
-/* Returns main-shell destination (0 Home, 1 Library, 4 Settings), or -1 Back. */
-int steam_ui_library(struct ui *,const char *runtime_dir,int downloads);
+/* What a download error means and what to do about it, in a sentence; English,
+ * to go through the shell's translation. */
+const char *steam_ui_download_error(unsigned int error);
 void steam_ui_prepare(const char *runtime_dir);
 void steam_ui_tick(struct ui *,const char *runtime_dir);
 void steam_ui_set_launcher(const struct steam_launcher_adapter *);
@@ -36,6 +35,9 @@ void steam_ui_stop(void);
 int steam_ui_restart(void);
 int steam_ui_resume(uint32_t app_id);
 int steam_ui_online(void);
+/* Where Steam keeps the cover and the wide picture of an owned game. 1 with
+ * them (either may be empty), 0 while Steam is asked, -1 when it cannot be. */
+int steam_ui_art(uint32_t app_id,char capsule[96],char hero[96]);
 /* Whether Steam is downloading, installing or removing that game right now. */
 int steam_ui_busy(uint32_t app_id);
 /* After the shell removed a game's files: the account's list has it as not

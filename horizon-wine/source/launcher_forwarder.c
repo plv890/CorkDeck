@@ -134,9 +134,7 @@ static void panel( struct ui *ui, SDL_Texture *background, SDL_Rect rect, const 
     if (background) SDL_RenderCopy( ui->renderer, background, NULL, NULL );
     else ui_background( ui );
     ui_fill( ui, 0, 0, ui->width, ui->height, (SDL_Color){ 4, 7, 11, 205 } );
-    ui_rounded( ui, rect.x + 6, rect.y + 10, rect.w, rect.h, 24, (SDL_Color){ 0, 0, 0, 120 } );
-    ui_rounded( ui, rect.x, rect.y, rect.w, rect.h, 24, (SDL_Color){ 24, 33, 44, 255 } );
-    ui_outline( ui, rect.x, rect.y, rect.w, rect.h, 24, 2, (SDL_Color){ 58, 76, 98, 255 } );
+    ui_sheet( ui, rect.x, rect.y, rect.w, rect.h );
     ui_text( ui, ui->normal, rect.x + 28, rect.y + 24, title, ui->value );
 }
 

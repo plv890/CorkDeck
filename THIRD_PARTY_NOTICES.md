@@ -73,3 +73,41 @@ The parallel CDN pool, recovery/diagnostics helpers and cover-cache worker are
 original additions. They reuse existing libcurl, SDL2, PNG and JPEG support
 through Autorun's launcher image/UI modules. No additional library or GPL
 reference implementation was incorporated for these changes.
+
+# Other components CorkDeck links or builds against
+
+## libusbhsfs
+
+Linked from the devkitPro portlibs SDK for reading USB drives, in its ISC-licensed form (without the optional NTFS and EXT support).
+Upstream: https://github.com/DarkMatterCore/libusbhsfs
+
+```
+Copyright (c) 2020-2023, DarkMatterCore.
+Copyright (c) 2020-2021, XorTroll.
+Copyright (c) 2020-2021, Rhys Koedijk.
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH
+REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY
+AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT,
+INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM
+LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR
+OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
+PERFORMANCE OF THIS SOFTWARE.
+```
+
+## minizip
+
+Linked from the devkitPro portlibs SDK to unpack update packages. Copyright (C) Gilles Vollant and contributors, under the zlib licence (the text is given for zlib in NOTICES.md).
+
+## libjpeg-turbo, bzip2 and xz (liblzma)
+
+Linked from the devkitPro portlibs SDK under their own licences: libjpeg-turbo under the IJG licence and the Modified BSD licence, bzip2 under its BSD-style licence, and liblzma in the public domain / 0BSD.
+
+## gbe_fork Steamworks headers
+
+The local Steamworks compatibility library is built against interface headers recorded from gbe_fork at revision `7103add7ca6ef3ef8353279219880068f2494fc8`.
+Upstream: https://github.com/Detanup01/gbe_fork

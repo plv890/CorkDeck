@@ -94,6 +94,20 @@ static int token(const char *s, const char *wanted) {
   }
   return 0;
 }
+/* A picture's path as it may go into an address: letters, digits, _ - . and one
+ * folder at most, nothing that climbs out. */
+static int asset_path(const char *v) {
+  size_t i, slashes = 0;
+  if (!v[0] || v[0] == '/' || v[0] == '.' || strstr(v, ".."))
+    return 0;
+  for (i = 0; v[i]; ++i) {
+    char c = v[i];
+    if (c == '/') { if (++slashes > 1) return 0; continue; }
+    if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.'))
+      return 0;
+  }
+  return 1;
+}
 static int leaf(struct kv *k, unsigned int depth, const char *value) {
   const char *key = k->path[depth];
   struct steam_app *a = k->app;
@@ -122,6 +136,16 @@ static int leaf(struct kv *k, unsigned int depth, const char *value) {
       strcpy(k->launches[i].exe, value);
     if (depth == 5 && !strcmp(k->path[4], "config") && !strcmp(key, "oslist"))
       k->launches[i].windows = token(value, "windows");
+    return 1;
+  }
+  /* common/library_assets_full/library_capsule/image/english: "<hash>/library_600x900.jpg".
+   * English is the picture every game has; another language only when it has no English one. */
+  if (depth == 5 && !strcmp(k->path[1], "common") && !strcmp(k->path[2], "library_assets_full") &&
+      !strcmp(k->path[4], "image") && asset_path(value)) {
+    char *slot = !strcmp(k->path[3], "library_capsule") ? a->capsule
+               : !strcmp(k->path[3], "library_hero") ? a->hero : NULL;
+    if (slot && (!slot[0] || !strcmp(key, "english")) && strlen(value) < sizeof(a->capsule))
+      strcpy(slot, value);
     return 1;
   }
   if (depth == 2 && !strcmp(k->path[1], "common")) {

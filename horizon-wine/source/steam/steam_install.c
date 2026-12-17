@@ -1703,6 +1703,12 @@ int steam_install_run(struct steam_backend *backend, const char *root,
   if (app.installscript[0] && !strchr(app.installscript, '\n') &&
       fprintf(file, "installscript=%s\n", app.installscript) < 0)
     goto io_error;
+  /* Where Steam keeps its pictures: the cover and the wide one of the library
+   * are fetched from there, with no account needed. */
+  if (app.capsule[0] && fprintf(file, "art-capsule=%s\n", app.capsule) < 0)
+    goto io_error;
+  if (app.hero[0] && fprintf(file, "art-hero=%s\n", app.hero) < 0)
+    goto io_error;
   /* What the files take, for the Storage page: it is not counted again. */
   if (fprintf(file, "size=%llu\n", (unsigned long long)v.total) < 0)
     goto io_error;
