@@ -11037,10 +11037,25 @@ static int horizon_server_handle_create_file( struct horizon_server_connection *
         {
             memcpy( filename, data + attr_size, filename_size );
             filename[filename_size] = 0;
-            reply.header.error = horizon_server_file_open_flags( request, &flags );
-            is_dir = !!(request->options & HORIZON_FILE_DIRECTORY_FILE);
-            if (is_dir && (request->options & HORIZON_FILE_NON_DIRECTORY_FILE))
-                reply.header.error = HORIZON_STATUS_INVALID_PARAMETER;
+            {
+                extern int wine_nx_directx10_enabled __attribute__((weak));
+                if (&wine_nx_directx10_enabled && !wine_nx_directx10_enabled)
+                {
+                    const char *base = strrchr( filename, '/' );
+                    base = base ? base + 1 : filename;
+                    if (!strcasecmp( base, "d3d10.dll" ) ||
+                        !strcasecmp( base, "d3d10_1.dll" ) ||
+                        !strcasecmp( base, "d3d10core.dll" ))
+                        reply.header.error = HORIZON_STATUS_OBJECT_NAME_NOT_FOUND;
+                }
+            }
+            if (!reply.header.error)
+            {
+                reply.header.error = horizon_server_file_open_flags( request, &flags );
+                is_dir = !!(request->options & HORIZON_FILE_DIRECTORY_FILE);
+                if (is_dir && (request->options & HORIZON_FILE_NON_DIRECTORY_FILE))
+                    reply.header.error = HORIZON_STATUS_INVALID_PARAMETER;
+            }
         }
     }
 
@@ -13378,15 +13393,16 @@ static unsigned int horizon_sock_ioctl_poll( unsigned int handle, const unsigned
         {
             if (pfds[i].revents & POLLIN) flags |= entry.flags & (HORIZON_AFD_POLL_READ | HORIZON_AFD_POLL_ACCEPT);
             if (pfds[i].revents & POLLOUT) flags |= entry.flags & (HORIZON_AFD_POLL_WRITE | HORIZON_AFD_POLL_CONNECT);
-            if (pfds[i].revents & POLLPRI) flags |= HORIZON_AFD_POLL_OOB;
-            if (pfds[i].revents & POLLHUP) flags |= HORIZON_AFD_POLL_HUP;
+            if (pfds[i].revents & POLLPRI) flags |= entry.flags & HORIZON_AFD_POLL_OOB;
+            if (pfds[i].revents & POLLHUP) flags |= entry.flags & HORIZON_AFD_POLL_HUP;
             if (pfds[i].revents & POLLNVAL) flags |= HORIZON_AFD_POLL_CLOSE;
             if (pfds[i].revents & POLLERR)
             {
                 int err = 0;
                 socklen_t err_len = sizeof(err);
                 getsockopt( pfds[i].fd, SOL_SOCKET, SO_ERROR, &err, &err_len );
-                flags |= HORIZON_AFD_POLL_CONNECT_ERR;
+                flags |= entry.flags & (HORIZON_AFD_POLL_CONNECT_ERR | HORIZON_AFD_POLL_HUP);
+                if (!flags && (entry.flags & HORIZON_AFD_POLL_READ)) flags = HORIZON_AFD_POLL_READ;
                 entry.status = (int)horizon_sock_errno_status( err );
             }
         }
@@ -13395,6 +13411,12 @@ static unsigned int horizon_sock_ioctl_poll( unsigned int handle, const unsigned
         if (!(pfds[i].revents & POLLERR)) entry.status = 0;
         memcpy( out + 16 + signaled * 16, &entry, sizeof(entry) );
         signaled++;
+    }
+    if (ret > 0 && !signaled && timeout_ms != 0)
+    {
+        int sleep_ms = (timeout_ms < 0 || timeout_ms > 10) ? 10 : timeout_ms;
+        struct timespec ts = { 0, (long)sleep_ms * 1000000L };
+        nanosleep( &ts, NULL );
     }
     memcpy( out + 8, &signaled, sizeof(signaled) );
     *out_size = 16 + signaled * 16;

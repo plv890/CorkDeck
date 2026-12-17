@@ -305,6 +305,7 @@ struct swapchain
     VkExtent2D nx_extent;
     BOOL nx_osk_usable;
     struct nx_osk_overlay *nx_osk;
+    struct nx_cursor_overlay *nx_cursor;
 #endif
 #ifdef WINE_NX_MESA_SWITCH
     uint64_t nx_last_present;
@@ -335,6 +336,7 @@ struct swapchain
 
 #ifdef __SWITCH__
 static void nx_osk_free( struct vulkan_device *device, struct nx_osk_overlay *osk );
+static void nx_cursor_free( struct vulkan_device *device, struct nx_cursor_overlay *cur );
 #endif
 
 static struct swapchain *swapchain_from_handle( VkSwapchainKHR handle )
@@ -956,6 +958,32 @@ static BOOL add_instance_extension( const char *extension, size_t len, struct vu
     return FALSE;
 }
 
+#ifdef __SWITCH__
+static VkBool32 VKAPI_CALL wine_nx_vk_debug_cb(
+    VkDebugUtilsMessageSeverityFlagBitsEXT severity,
+    VkDebugUtilsMessageTypeFlagsEXT types,
+    const VkDebugUtilsMessengerCallbackDataEXT *data,
+    void *user_data )
+{
+    extern void wine_nx_runtime_trace( const char *msg ) __attribute__((weak));
+    static unsigned int warn_count, err_count;
+    char buf[384];
+    (void)types; (void)user_data;
+    if (!&wine_nx_runtime_trace || !data || !data->pMessage) return VK_FALSE;
+    if (severity >= VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT)
+    {
+        if (++err_count > 16) return VK_FALSE;
+    }
+    else
+    {
+        if (++warn_count > 16) return VK_FALSE;
+    }
+    snprintf( buf, sizeof(buf), "[VK-DBG sev=0x%x] %.340s", (unsigned)severity, data->pMessage );
+    wine_nx_runtime_trace( buf );
+    return VK_FALSE;
+}
+#endif
+
 static VkResult win32u_vkCreateInstance( const VkInstanceCreateInfo *client_create_info, const VkAllocationCallbacks *allocator,
                                          VkInstance *client_instance_ptr )
 {
@@ -975,7 +1003,50 @@ static VkResult win32u_vkCreateInstance( const VkInstanceCreateInfo *client_crea
     list_init( &instance->report_callbacks );
 
     if ((res = convert_instance_create_info( &pool, create_info, instance ))) goto failed;
+#ifdef __SWITCH__
+    {
+        const char *exts[64];
+        uint32_t j, n = create_info->enabledExtensionCount;
+        int has_dbg = 0;
+        if (n < 63)
+        {
+            for (j = 0; j < n; j++)
+            {
+                exts[j] = create_info->ppEnabledExtensionNames[j];
+                if (!strcmp( exts[j], "VK_EXT_debug_utils" )) has_dbg = 1;
+            }
+            if (!has_dbg)
+            {
+                exts[n++] = "VK_EXT_debug_utils";
+                create_info->enabledExtensionCount = n;
+                create_info->ppEnabledExtensionNames = exts;
+            }
+        }
+        res = p_vkCreateInstance( create_info, NULL /* allocator */, &host_instance );
+        if (!res)
+        {
+            PFN_vkCreateDebugUtilsMessengerEXT p_create_dbg =
+                (PFN_vkCreateDebugUtilsMessengerEXT)p_vkGetInstanceProcAddr( host_instance, "vkCreateDebugUtilsMessengerEXT" );
+            if (p_create_dbg)
+            {
+                VkDebugUtilsMessengerCreateInfoEXT dbg_ci = {
+                    .sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT,
+                    .messageSeverity = VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT |
+                                       VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT,
+                    .messageType = VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT |
+                                   VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT |
+                                   VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT,
+                    .pfnUserCallback = wine_nx_vk_debug_cb,
+                };
+                VkDebugUtilsMessengerEXT messenger = VK_NULL_HANDLE;
+                p_create_dbg( host_instance, &dbg_ci, NULL, &messenger );
+            }
+        }
+    }
+    if (res) goto failed;
+#else
     if ((res = p_vkCreateInstance( create_info, NULL /* allocator */, &host_instance ))) goto failed;
+#endif
 
     vulkan_object_init_ptr( &instance->obj.obj, (UINT_PTR)host_instance, &client_instance->obj );
     instance->obj.p_insert_object = vulkan_instance_insert_object;
@@ -3308,10 +3379,11 @@ void win32u_vkDestroySwapchainKHR( VkDevice client_device, VkSwapchainKHR client
     }
 
 #ifdef __SWITCH__
-    if (swapchain->nx_osk)
+    if (swapchain->nx_osk || swapchain->nx_cursor)
     {
         device->p_vkDeviceWaitIdle( device->host.device );
-        nx_osk_free( device, swapchain->nx_osk );
+        if (swapchain->nx_osk) nx_osk_free( device, swapchain->nx_osk );
+        if (swapchain->nx_cursor) nx_cursor_free( device, swapchain->nx_cursor );
     }
 #endif
     device->p_vkDestroySwapchainKHR( device->host.device, swapchain->obj.host.swapchain, NULL );
@@ -4031,6 +4103,241 @@ static void nx_osk_present( struct vulkan_queue *queue, VkPresentInfoKHR *presen
     present_info->waitSemaphoreCount = 1;
     present_info->pWaitSemaphores = &per->done;
 }
+
+#include "../../horizon-wine/source/pointer_cursor.h"
+extern int wine_nx_cursor_state( int *x, int *y, int *screen_w, int *screen_h ) __attribute__((weak));
+
+struct nx_cursor_image
+{
+    VkCommandBuffer cmd;
+    VkSemaphore done;
+    VkFence fence;
+    BOOL submitted;
+};
+
+struct nx_cursor_overlay
+{
+    uint32_t count, family;
+    VkImage *images;
+    struct nx_cursor_image *per;
+    VkCommandPool pool;
+    VkBuffer buffer;
+    VkDeviceMemory memory;
+    BOOL failed;
+};
+
+static void nx_cursor_release( struct vulkan_device *device, struct nx_cursor_overlay *cur )
+{
+    uint32_t i;
+
+    for (i = 0; i < cur->count; i++)
+    {
+        struct nx_cursor_image *per = &cur->per[i];
+        if (per->done) device->p_vkDestroySemaphore( device->host.device, per->done, NULL );
+        if (per->fence) device->p_vkDestroyFence( device->host.device, per->fence, NULL );
+        memset( per, 0, sizeof(*per) );
+    }
+    if (cur->pool) device->p_vkDestroyCommandPool( device->host.device, cur->pool, NULL );
+    if (cur->buffer) device->p_vkDestroyBuffer( device->host.device, cur->buffer, NULL );
+    if (cur->memory) device->p_vkFreeMemory( device->host.device, cur->memory, NULL );
+    cur->pool = VK_NULL_HANDLE;
+    cur->buffer = VK_NULL_HANDLE;
+    cur->memory = VK_NULL_HANDLE;
+}
+
+static void nx_cursor_free( struct vulkan_device *device, struct nx_cursor_overlay *cur )
+{
+    nx_cursor_release( device, cur );
+    free( cur->per );
+    free( cur->images );
+    free( cur );
+}
+
+static BOOL nx_cursor_prepare( struct vulkan_device *device, struct swapchain *swapchain, uint32_t family )
+{
+    struct vulkan_physical_device *physical_device = device->physical_device;
+    struct nx_cursor_overlay *cur = swapchain->nx_cursor;
+    VkPhysicalDeviceMemoryProperties props;
+    VkBufferCreateInfo buffer_info = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+    VkMemoryAllocateInfo alloc = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+    VkCommandPoolCreateInfo pool_info = {.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
+    VkMemoryRequirements req;
+    void *mapped = NULL;
+    uint32_t *pixels, i, t;
+
+    if (!cur)
+    {
+        if (!(cur = swapchain->nx_cursor = calloc( 1, sizeof(*cur) ))) return FALSE;
+        if (device->p_vkGetSwapchainImagesKHR( device->host.device, swapchain->obj.host.swapchain, &cur->count, NULL ) ||
+            !(cur->images = calloc( cur->count, sizeof(*cur->images) )) ||
+            !(cur->per = calloc( cur->count, sizeof(*cur->per) )) ||
+            device->p_vkGetSwapchainImagesKHR( device->host.device, swapchain->obj.host.swapchain, &cur->count, cur->images ))
+            cur->failed = TRUE;
+    }
+    if (cur->failed) return FALSE;
+    if (cur->pool && cur->family == family) return TRUE;
+
+    if (cur->pool) device->p_vkDeviceWaitIdle( device->host.device );
+    nx_cursor_release( device, cur );
+    physical_device->instance->p_vkGetPhysicalDeviceMemoryProperties( physical_device->host.physical_device, &props );
+
+    pool_info.queueFamilyIndex = family;
+    pool_info.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+    if (device->p_vkCreateCommandPool( device->host.device, &pool_info, NULL, &cur->pool )) goto failed;
+    cur->family = family;
+
+    buffer_info.size = (VkDeviceSize)POINTER_CURSOR_W * POINTER_CURSOR_H * 4;
+    buffer_info.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+    if (device->p_vkCreateBuffer( device->host.device, &buffer_info, NULL, &cur->buffer )) goto failed;
+    device->p_vkGetBufferMemoryRequirements( device->host.device, cur->buffer, &req );
+    for (t = 0; t < props.memoryTypeCount; t++)
+        if ((req.memoryTypeBits & (1u << t)) &&
+            (props.memoryTypes[t].propertyFlags & (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)) ==
+                (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT))
+            break;
+    if (t == props.memoryTypeCount) goto failed;
+    alloc.allocationSize = req.size;
+    alloc.memoryTypeIndex = t;
+    if (device->p_vkAllocateMemory( device->host.device, &alloc, NULL, &cur->memory ) ||
+        device->p_vkBindBufferMemory( device->host.device, cur->buffer, cur->memory, 0 ) ||
+        device->p_vkMapMemory( device->host.device, cur->memory, 0, buffer_info.size, 0, &mapped ))
+        goto failed;
+    pixels = mapped;
+    for (int j = 0; j < POINTER_CURSOR_H; j++)
+        for (int k = 0; k < POINTER_CURSOR_W; k++)
+        {
+            char s = pointer_cursor_shape[j][k];
+            pixels[j * POINTER_CURSOR_W + k] = s == 'W' ? 0xffffffffu : s == 'B' ? 0xff000000u : 0u;
+        }
+    device->p_vkUnmapMemory( device->host.device, cur->memory );
+
+    for (i = 0; i < cur->count; i++)
+    {
+        struct nx_cursor_image *per = &cur->per[i];
+        VkCommandBufferAllocateInfo cmd_info = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+        VkSemaphoreCreateInfo semaphore_info = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+        VkFenceCreateInfo fence_info = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+
+        cmd_info.commandPool = cur->pool;
+        cmd_info.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+        cmd_info.commandBufferCount = 1;
+        if (device->p_vkCreateSemaphore( device->host.device, &semaphore_info, NULL, &per->done ) ||
+            device->p_vkCreateFence( device->host.device, &fence_info, NULL, &per->fence ) ||
+            device->p_vkAllocateCommandBuffers( device->host.device, &cmd_info, &per->cmd ))
+            goto failed;
+    }
+    return TRUE;
+
+failed:
+    nx_cursor_release( device, cur );
+    cur->failed = TRUE;
+    return FALSE;
+}
+
+static void nx_cursor_present( struct vulkan_queue *queue, VkPresentInfoKHR *present_info,
+                               const VkSwapchainKHR *client_swapchains, struct mempool *pool )
+{
+    struct vulkan_device *device = queue->device;
+    VkSubmitInfo submit = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO};
+    VkCommandBufferBeginInfo begin = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    VkImageMemoryBarrier barrier = {.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+    VkBufferImageCopy regions[POINTER_CURSOR_H * 2];
+    VkPipelineStageFlags *stages;
+    struct nx_cursor_image *per;
+    struct swapchain *swapchain;
+    int cx = 0, cy = 0, sw = 1280, sh = 720, px, py, ew, eh, j, k;
+    uint32_t index, i, rcount = 0;
+
+    if (!&wine_nx_cursor_state || present_info->swapchainCount != 1) return;
+    if (!wine_nx_cursor_state( &cx, &cy, &sw, &sh )) return;
+    swapchain = swapchain_from_handle( client_swapchains[0] );
+    if (!swapchain->nx_osk_usable) return;
+    ew = (int)swapchain->nx_extent.width;
+    eh = (int)swapchain->nx_extent.height;
+    if (ew <= 0 || eh <= 0) return;
+
+    px = sw > 0 ? (int)((long long)cx * ew / sw) : cx;
+    py = sh > 0 ? (int)((long long)cy * eh / sh) : cy;
+
+    for (j = 0; j < POINTER_CURSOR_H; j++)
+    {
+        int dy = py + j;
+        if (dy < 0 || dy >= eh) continue;
+        k = 0;
+        while (k < POINTER_CURSOR_W)
+        {
+            int start, end, c0, c1;
+            while (k < POINTER_CURSOR_W && pointer_cursor_shape[j][k] == '.') k++;
+            if (k >= POINTER_CURSOR_W) break;
+            start = k;
+            while (k < POINTER_CURSOR_W && pointer_cursor_shape[j][k] != '.') k++;
+            end = k;
+            c0 = px + start < 0 ? -px : start;
+            c1 = px + end > ew ? ew - px : end;
+            if (c1 <= c0 || rcount >= ARRAY_SIZE(regions)) continue;
+            memset( &regions[rcount], 0, sizeof(regions[rcount]) );
+            regions[rcount].bufferOffset = (VkDeviceSize)(j * POINTER_CURSOR_W + c0) * 4;
+            regions[rcount].bufferRowLength = POINTER_CURSOR_W;
+            regions[rcount].bufferImageHeight = POINTER_CURSOR_H;
+            regions[rcount].imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+            regions[rcount].imageSubresource.layerCount = 1;
+            regions[rcount].imageOffset.x = px + c0;
+            regions[rcount].imageOffset.y = dy;
+            regions[rcount].imageExtent.width = (uint32_t)(c1 - c0);
+            regions[rcount].imageExtent.height = 1;
+            regions[rcount].imageExtent.depth = 1;
+            rcount++;
+        }
+    }
+    if (!rcount) return;
+    if (!nx_cursor_prepare( device, swapchain, queue->info.queueFamilyIndex )) return;
+    index = present_info->pImageIndices[0];
+    if (index >= swapchain->nx_cursor->count) return;
+    per = &swapchain->nx_cursor->per[index];
+    if (per->submitted)
+    {
+        if (device->p_vkWaitForFences( device->host.device, 1, &per->fence, VK_TRUE, UINT64_MAX )) return;
+        if (device->p_vkResetFences( device->host.device, 1, &per->fence )) return;
+        per->submitted = FALSE;
+    }
+    if (device->p_vkResetCommandBuffer( per->cmd, 0 )) return;
+    begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    if (device->p_vkBeginCommandBuffer( per->cmd, &begin )) return;
+
+    barrier.oldLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+    barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    barrier.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+    barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    barrier.srcQueueFamilyIndex = barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.image = swapchain->nx_cursor->images[index];
+    barrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    barrier.subresourceRange.levelCount = barrier.subresourceRange.layerCount = 1;
+    device->p_vkCmdPipelineBarrier( per->cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                    0, 0, NULL, 0, NULL, 1, &barrier );
+    device->p_vkCmdCopyBufferToImage( per->cmd, swapchain->nx_cursor->buffer, swapchain->nx_cursor->images[index],
+                                      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, rcount, regions );
+    barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    barrier.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+    barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    barrier.dstAccessMask = 0;
+    device->p_vkCmdPipelineBarrier( per->cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+                                    0, 0, NULL, 0, NULL, 1, &barrier );
+    if (device->p_vkEndCommandBuffer( per->cmd )) return;
+
+    if (!(stages = mem_alloc( pool, sizeof(*stages) * (present_info->waitSemaphoreCount + 1) ))) return;
+    for (i = 0; i < present_info->waitSemaphoreCount; i++) stages[i] = VK_PIPELINE_STAGE_TRANSFER_BIT;
+    submit.waitSemaphoreCount = present_info->waitSemaphoreCount;
+    submit.pWaitSemaphores = present_info->pWaitSemaphores;
+    submit.pWaitDstStageMask = stages;
+    submit.commandBufferCount = 1;
+    submit.pCommandBuffers = &per->cmd;
+    submit.signalSemaphoreCount = 1;
+    submit.pSignalSemaphores = &per->done;
+    if (device->p_vkQueueSubmit( queue->host.queue, 1, &submit, per->fence )) return;
+    per->submitted = TRUE;
+    present_info->waitSemaphoreCount = 1;
+    present_info->pWaitSemaphores = &per->done;
+}
 #endif
 
 static VkResult win32u_vkQueuePresentKHR( VkQueue client_queue, const VkPresentInfoKHR *client_present_info )
@@ -4136,6 +4443,7 @@ static VkResult win32u_vkQueuePresentKHR( VkQueue client_queue, const VkPresentI
 
     pthread_mutex_lock( &present_lock );
 #ifdef __SWITCH__
+    nx_cursor_present( queue, present_info, client_swapchains, &pool );
     nx_osk_present( queue, present_info, client_swapchains, &pool );
 #endif
 #ifdef WINE_NX_MESA_SWITCH

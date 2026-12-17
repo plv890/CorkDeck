@@ -149,6 +149,7 @@ static enum horizon_dlls_result size_of( void *opaque, const char *url, unsigned
     curl_easy_getinfo( c->curl, CURLINFO_CONTENT_LENGTH_DOWNLOAD_T, &length );
     curl_easy_setopt( c->curl, CURLOPT_NOBODY, 0L );
     curl_easy_setopt( c->curl, CURLOPT_HTTPGET, 1L );
+    if (code == CURLE_SSL_CACERT_BADFILE) return HORIZON_DLLS_IO;
     if (code != CURLE_OK) return HORIZON_DLLS_NETWORK;
     if (status == 404) return HORIZON_DLLS_NOT_FOUND;
     if (status < 200 || status >= 300 || length <= 0) return HORIZON_DLLS_NETWORK;
@@ -190,6 +191,8 @@ static enum horizon_dlls_result perform( struct horizon_dlls_curl *c, const char
     }
     if (t.cancelled) return HORIZON_DLLS_CANCELLED;
     if (t.stopped) return HORIZON_DLLS_IO;
+    /* The certificate list on the card is missing or unreadable: a card problem, not the network. */
+    if (code == CURLE_SSL_CACERT_BADFILE) return HORIZON_DLLS_IO;
     if (code != CURLE_OK) return HORIZON_DLLS_NETWORK;
     if (status == 404) return HORIZON_DLLS_NOT_FOUND;
     if (status < 200 || status >= 300) return HORIZON_DLLS_NETWORK;

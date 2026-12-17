@@ -63,6 +63,17 @@ int corkdeck_ca_install(const char *path)
 #endif
     if (same( path, corkdeck_cacert, corkdeck_cacert_size )) return 1;
     if (snprintf( temporary, sizeof(temporary), "%s.new", path ) >= (int)sizeof(temporary)) return 0;
+    /* On a fresh card nothing has made the list's folder yet (issue #7). */
+    {
+        char *slash = strrchr( temporary, '/' );
+
+        if (slash && slash != temporary)
+        {
+            *slash = 0;
+            mkdir( temporary, 0777 );
+            *slash = '/';
+        }
+    }
     if (!(f = fopen( temporary, "wb" ))) return 0;
     ok = fwrite( corkdeck_cacert, 1, corkdeck_cacert_size, f ) == corkdeck_cacert_size;
     if (fclose( f )) ok = 0;

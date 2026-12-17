@@ -893,6 +893,14 @@ void wine_nx_threads_report_stalled( void )
     for (i = 0; i < NX_PROF_MAX_THREADS; i++)
     {
         uint64_t callers[NX_PROF_DEPTH];
+#ifdef __SWITCH__
+        uint32_t x86_callers[NX_PROF_DEPTH];
+        unsigned int x86_frames = 0;
+        uintptr_t x86_pc = 0;
+        uint64_t teb;
+        int translated = 0;
+        char tname[32];
+#endif
         char line[NX_PROF_LINE], where[96], kind;
         Handle handle = registry[i].handle;
         unsigned int frames, f, tid;
@@ -912,18 +920,52 @@ void wine_nx_threads_report_stalled( void )
         frames = R_SUCCEEDED( rc ) ? walk_callers( &ctx, callers ) : 0;
         tid = registry[i].tid;
         kind = registry[i].kind;
+#ifdef __SWITCH__
+        memcpy( tname, registry[i].name, sizeof(tname) );
+        tname[sizeof(tname) - 1] = 0;
+        teb = registry[i].teb;
+        if (R_SUCCEEDED( rc ) && kind == 'w')
+        {
+            if (&wine_nx_box64_pc_to_x86) translated = wine_nx_box64_pc_to_x86( ctx.pc.x, &x86_pc );
+            x86_frames = translated ? walk_x86_frames( &ctx, x86_callers ) :
+                                      walk_x86( teb, x86_callers );
+        }
+#endif
         svcSetThreadActivity( handle, ThreadActivity_Runnable );
         pthread_mutex_unlock( &profile_mutex );
         if (R_FAILED( rc )) continue;
         name_address( ctx.pc.x, where, sizeof(where) );
-        len = snprintf( line, sizeof(line), "[STALL] thread %u%c at %s sp=%#lx lr=%#lx",
-                        tid, kind, where,
-                        (unsigned long)ctx.sp, (unsigned long)ctx.lr );
+#ifdef __SWITCH__
+        if (tname[0])
+            len = snprintf( line, sizeof(line), "[STALL] thread %u%c(%s) at %s sp=%#lx lr=%#lx",
+                            tid, kind, tname, where,
+                            (unsigned long)ctx.sp, (unsigned long)ctx.lr );
+        else
+#endif
+            len = snprintf( line, sizeof(line), "[STALL] thread %u%c at %s sp=%#lx lr=%#lx",
+                            tid, kind, where,
+                            (unsigned long)ctx.sp, (unsigned long)ctx.lr );
         for (f = 0; f < frames; f++)
         {
             name_address( callers[f], where, sizeof(where) );
             len = appendf( line, len, " < %s", where );
         }
+#ifdef __SWITCH__
+        if (translated || x86_frames)
+        {
+            len = appendf( line, len, " | x86:" );
+            if (translated)
+            {
+                name_address( x86_pc, where, sizeof(where) );
+                len = appendf( line, len, " %s", where );
+            }
+            for (f = 0; f < x86_frames; f++)
+            {
+                name_address( x86_callers[f], where, sizeof(where) );
+                len = appendf( line, len, " < %s", where );
+            }
+        }
+#endif
         wine_nx_runtime_trace( line );
         reported++;
     }

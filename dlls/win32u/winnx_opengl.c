@@ -28,6 +28,9 @@
 #include "wine/opengl_driver.h"
 #include "wine/debug.h"
 #include "../../horizon-wine/source/osk.h"
+#include "../../horizon-wine/source/pointer_cursor.h"
+
+extern int wine_nx_cursor_state( int *x, int *y, int *screen_w, int *screen_h ) __attribute__((weak));
 
 WINE_DEFAULT_DEBUG_CHANNEL(wgl);
 
@@ -247,11 +250,85 @@ static void nx_osk_draw( struct opengl_drawable *base )
     funcs->p_glPixelStorei( GL_UNPACK_ALIGNMENT, alignment );
 }
 
+/* Software mouse cursor over direct OpenGL surfaces (issue #8): draws the
+ * classic arrow with scissor-clipped clears so it works in any GL profile
+ * (Core or Compatibility) without touching shaders, textures, or background
+ * pixels around the arrow. */
+static void nx_cursor_draw( struct opengl_drawable *base )
+{
+    int cx = 0, cy = 0, sw = 1280, sh = 720, px, py, j, i;
+    EGLint width = 0, height = 0;
+    GLint draw_fb = 0, scissor_box[4];
+    GLfloat clear_color[4];
+    GLboolean scissor, srgb, color_mask[4];
+
+    if (!&wine_nx_cursor_state || !wine_nx_cursor_state( &cx, &cy, &sw, &sh )) return;
+    if (!funcs->p_eglGetCurrentContext()) return;
+    if (!funcs->p_eglQuerySurface( egl->display, base->surface, EGL_WIDTH, &width ) ||
+        !funcs->p_eglQuerySurface( egl->display, base->surface, EGL_HEIGHT, &height ) ||
+        width <= 0 || height <= 0)
+        return;
+
+    px = sw > 0 ? (int)((long long)cx * width / sw) : cx;
+    py = sh > 0 ? (int)((long long)cy * height / sh) : cy;
+
+    if (!p_glBindFramebuffer)
+        p_glBindFramebuffer = (void *)funcs->p_eglGetProcAddress( "glBindFramebuffer" );
+    if (p_glBindFramebuffer)
+    {
+        funcs->p_glGetIntegerv( GL_DRAW_FRAMEBUFFER_BINDING, &draw_fb );
+        if (draw_fb) p_glBindFramebuffer( GL_DRAW_FRAMEBUFFER, 0 );
+    }
+    scissor = funcs->p_glIsEnabled( GL_SCISSOR_TEST );
+    srgb = funcs->p_glIsEnabled( GL_FRAMEBUFFER_SRGB );
+    funcs->p_glGetIntegerv( GL_SCISSOR_BOX, scissor_box );
+    funcs->p_glGetFloatv( GL_COLOR_CLEAR_VALUE, clear_color );
+    funcs->p_glGetBooleanv( GL_COLOR_WRITEMASK, color_mask );
+
+    funcs->p_glEnable( GL_SCISSOR_TEST );
+    if (srgb) funcs->p_glDisable( GL_FRAMEBUFFER_SRGB );
+    funcs->p_glColorMask( GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE );
+
+    /* Pass 1: black outline spans ('B'); Pass 2: white interior spans ('W'). */
+    for (int pass = 0; pass < 2; pass++)
+    {
+        char target = pass == 0 ? 'B' : 'W';
+        float c = pass == 0 ? 0.0f : 1.0f;
+        funcs->p_glClearColor( c, c, c, 1.0f );
+        for (j = 0; j < POINTER_CURSOR_H; j++)
+        {
+            int sy = height - 1 - (py + j);
+            if (sy < 0 || sy >= height) continue;
+            i = 0;
+            while (i < POINTER_CURSOR_W)
+            {
+                int start, len;
+                while (i < POINTER_CURSOR_W && pointer_cursor_shape[j][i] != target) i++;
+                if (i >= POINTER_CURSOR_W) break;
+                start = i;
+                while (i < POINTER_CURSOR_W && pointer_cursor_shape[j][i] == target) i++;
+                len = i - start;
+                if (px + start + len <= 0 || px + start >= width) continue;
+                funcs->p_glScissor( px + start, sy, len, 1 );
+                funcs->p_glClear( GL_COLOR_BUFFER_BIT );
+            }
+        }
+    }
+
+    funcs->p_glClearColor( clear_color[0], clear_color[1], clear_color[2], clear_color[3] );
+    funcs->p_glColorMask( color_mask[0], color_mask[1], color_mask[2], color_mask[3] );
+    funcs->p_glScissor( scissor_box[0], scissor_box[1], scissor_box[2], scissor_box[3] );
+    if (!scissor) funcs->p_glDisable( GL_SCISSOR_TEST );
+    if (srgb) funcs->p_glEnable( GL_FRAMEBUFFER_SRGB );
+    if (p_glBindFramebuffer && draw_fb) p_glBindFramebuffer( GL_DRAW_FRAMEBUFFER, draw_fb );
+}
+
 static BOOL nx_drawable_swap( struct opengl_drawable *base )
 {
     unsigned long long start;
     BOOL ret;
 
+    nx_cursor_draw( base );
     nx_osk_draw( base );
     start = horizon_interrupt_time();
     ret = funcs->p_eglSwapBuffers( egl->display, base->surface );

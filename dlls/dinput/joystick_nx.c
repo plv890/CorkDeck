@@ -22,7 +22,7 @@ static INIT_ONCE init_once = INIT_ONCE_STATIC_INIT;
 static BOOL nx_backend;
 static const GUID instance_guid = {0x4e580000,0x4155,0x544f,{0x52,0x55,0x4e,0,0,0,0,1}};
 static const GUID hid_class_guid = {0x745a17a0,0x74d3,0x11d0,{0xb6,0xfe,0x00,0xa0,0xc9,0x0f,0x57,0xda}};
-static const WCHAR controller_name[] = L"Controller (Xbox 360 for Windows)";
+static const WCHAR controller_name[] = L"Controller (XBOX 360 For Windows)";
 static const WCHAR device_key[] = L"System\\CurrentControlSet\\Enum\\HID\\VID_045E&PID_028E&IG_00\\AUTORUN";
 static const WCHAR device_path[] = L"\\\\?\\hid#vid_045e&pid_028e&ig_00#7&0&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}";
 
@@ -79,12 +79,23 @@ done:
     ReleaseSRWLockExclusive( &lock );
 }
 
+/* 0 = hidden (XInput only), 1 = standard Xbox 360, 2 = legacy classic (Z/Rz right stick, digital triggers). */
+static int nx_dinput_gamepad_mode(void)
+{
+    WCHAR val[16];
+    if (!GetEnvironmentVariableW( L"WINE_NX_DINPUT_GAMEPAD", val, ARRAY_SIZE(val) )) return 1;
+    if (val[0] == '0') return 0;
+    if (val[0] == '2' || val[0] == 'l' || val[0] == 'L') return 2;
+    return 1;
+}
+
 HRESULT nx_joystick_enum_device( DWORD flags, DIDEVICEINSTANCEW *instance, DWORD version, int index )
 {
     DIDEVICEINSTANCEW info = { .dwSize = instance->dwSize, .guidInstance = instance_guid };
     BOOL connected;
 
     if (index) return DIERR_DEVICENOTREG;
+    if (nx_dinput_gamepad_mode() == 0) return S_FALSE;
     connected = get_state( NULL );
     register_controller( connected );
     if (!connected || (flags & DIEDFL_FORCEFEEDBACK)) return S_FALSE;
@@ -103,22 +114,35 @@ HRESULT nx_joystick_enum_device( DWORD flags, DIDEVICEINSTANCEW *instance, DWORD
 static HRESULT nx_enum_objects( IDirectInputDevice8W *iface, const DIPROPHEADER *filter,
                                 DWORD flags, enum_object_callback callback, void *context )
 {
-    static const GUID *axes[] = { &GUID_XAxis, &GUID_YAxis, &GUID_ZAxis, &GUID_RxAxis, &GUID_RyAxis };
+    static const GUID *std_axes[] = { &GUID_XAxis, &GUID_YAxis, &GUID_ZAxis, &GUID_RxAxis, &GUID_RyAxis };
+    static const WORD std_usages[] = { HID_USAGE_GENERIC_X, HID_USAGE_GENERIC_Y, HID_USAGE_GENERIC_Z,
+                                       HID_USAGE_GENERIC_RX, HID_USAGE_GENERIC_RY };
+    static const GUID *leg_axes[] = { &GUID_XAxis, &GUID_YAxis, &GUID_ZAxis, &GUID_RzAxis };
+    static const WORD leg_usages[] = { HID_USAGE_GENERIC_X, HID_USAGE_GENERIC_Y, HID_USAGE_GENERIC_Z,
+                                       HID_USAGE_GENERIC_RZ };
     struct dinput_device *impl = CONTAINING_RECORD( iface, struct dinput_device, IDirectInputDevice8W_iface );
     DIDEVICEOBJECTINSTANCEW object = { .dwSize = sizeof(object) };
+    BOOL legacy = nx_dinput_gamepad_mode() == 2;
+    unsigned int axis_count = legacy ? 4 : 5;
+    unsigned int pov_index = axis_count;
+    unsigned int total = legacy ? 17 : 16;
+    const GUID *const *axes = legacy ? leg_axes : std_axes;
+    const WORD *usages = legacy ? leg_usages : std_usages;
     unsigned int i;
 
-    for (i = 0; i < 16; i++)
+    for (i = 0; i < total; i++)
     {
-        object.guidType = i < 5 ? *axes[i] : i == 5 ? GUID_POV : GUID_Button;
-        object.dwOfs = i < 6 ? i * sizeof(LONG) : 24 + i - 6;
-        object.dwType = i < 5 ? DIDFT_ABSAXIS | DIDFT_MAKEINSTANCE(i)
-                             : i == 5 ? DIDFT_POV : DIDFT_PSHBUTTON | DIDFT_MAKEINSTANCE(i - 6);
-        object.dwFlags = i < 5 ? DIDOI_ASPECTPOSITION : 0;
-        object.wUsagePage = i < 6 ? HID_USAGE_PAGE_GENERIC : HID_USAGE_PAGE_BUTTON;
-        object.wUsage = i < 5 ? HID_USAGE_GENERIC_X + i : i == 5 ? HID_USAGE_GENERIC_HATSWITCH : i - 5;
-        swprintf( object.tszName, ARRAY_SIZE(object.tszName), i < 5 ? L"Axis %u" : i == 5 ? L"POV" : L"Button %u",
-                  i < 5 ? i : i - 6 );
+        object.guidType = i < axis_count ? *axes[i] : i == pov_index ? GUID_POV : GUID_Button;
+        object.dwOfs = i <= pov_index ? i * sizeof(LONG) : (pov_index + 1) * sizeof(LONG) + (i - pov_index - 1);
+        object.dwType = i < axis_count ? DIDFT_ABSAXIS | DIDFT_MAKEINSTANCE(i)
+                                       : i == pov_index ? DIDFT_POV
+                                                        : DIDFT_PSHBUTTON | DIDFT_MAKEINSTANCE(i - pov_index - 1);
+        object.dwFlags = i < axis_count ? DIDOI_ASPECTPOSITION : 0;
+        object.wUsagePage = i <= pov_index ? HID_USAGE_PAGE_GENERIC : HID_USAGE_PAGE_BUTTON;
+        object.wUsage = i < axis_count ? usages[i] : i == pov_index ? HID_USAGE_GENERIC_HATSWITCH : i - pov_index;
+        swprintf( object.tszName, ARRAY_SIZE(object.tszName),
+                  i < axis_count ? L"Axis %u" : i == pov_index ? L"POV" : L"Button %u",
+                  i < axis_count ? i : i - pov_index - 1 );
         if (flags != DIDFT_ALL && !(flags & DIDFT_GETTYPE(object.dwType))) continue;
         if (filter->dwHow == DIPH_BYOFFSET && filter->dwObj != object.dwOfs) continue;
         if (filter->dwHow == DIPH_BYID && (filter->dwObj & 0xffffff) != object.dwType) continue;
@@ -152,6 +176,10 @@ static HRESULT nx_poll( IDirectInputDevice8W *iface )
         XINPUT_GAMEPAD_LEFT_THUMB, XINPUT_GAMEPAD_RIGHT_THUMB};
     static const LONG pov[] = {-1, 0, 18000, -1, 27000, 31500, 22500, -1, 9000, 4500, 13500, -1, -1, -1, -1, -1};
     struct dinput_device *impl = CONTAINING_RECORD( iface, struct dinput_device, IDirectInputDevice8W_iface );
+    BOOL legacy = nx_dinput_gamepad_mode() == 2;
+    unsigned int axis_count = legacy ? 4 : 5;
+    unsigned int pov_index = axis_count;
+    unsigned int total = legacy ? 17 : 16;
     XINPUT_STATE state;
     LONG values[6];
     DWORD timestamp = GetTickCount(), sequence;
@@ -163,12 +191,23 @@ static HRESULT nx_poll( IDirectInputDevice8W *iface )
         IDirectInputDevice8_Unacquire( iface );
         return DIERR_INPUTLOST;
     }
-    values[0] = state.Gamepad.sThumbLX;
-    values[1] = -1 - state.Gamepad.sThumbLY;
-    values[2] = (state.Gamepad.bLeftTrigger - state.Gamepad.bRightTrigger) * 32767 / 255;
-    values[3] = state.Gamepad.sThumbRX;
-    values[4] = -1 - state.Gamepad.sThumbRY;
-    values[5] = pov[state.Gamepad.wButtons & 15];
+    if (legacy)
+    {
+        values[0] = state.Gamepad.sThumbLX;
+        values[1] = -1 - state.Gamepad.sThumbLY;
+        values[2] = state.Gamepad.sThumbRX;
+        values[3] = -1 - state.Gamepad.sThumbRY;
+        values[4] = pov[state.Gamepad.wButtons & 15];
+    }
+    else
+    {
+        values[0] = state.Gamepad.sThumbLX;
+        values[1] = -1 - state.Gamepad.sThumbLY;
+        values[2] = (state.Gamepad.bLeftTrigger - state.Gamepad.bRightTrigger) * 32767 / 255;
+        values[3] = state.Gamepad.sThumbRX;
+        values[4] = -1 - state.Gamepad.sThumbRY;
+        values[5] = pov[state.Gamepad.wButtons & 15];
+    }
 
     EnterCriticalSection( &impl->crit );
     if (impl->status != STATUS_ACQUIRED)
@@ -177,12 +216,25 @@ static HRESULT nx_poll( IDirectInputDevice8W *iface )
         return DIERR_NOTACQUIRED;
     }
     sequence = InterlockedIncrement( (LONG *)&impl->dinput->evsequence );
-    for (i = 0; i < 16; i++)
+    for (i = 0; i < total; i++)
     {
-        DWORD value = i < 5 ? scale_axis( values[i], impl->object_properties + i )
-                           : i == 5 ? values[5] : (state.Gamepad.wButtons & buttons[i - 6]) ? 0x80 : 0;
-        DWORD offset = i < 6 ? i * sizeof(LONG) : 24 + i - 6;
-        if (i < 6)
+        DWORD value;
+        DWORD offset = i <= pov_index ? i * sizeof(LONG) : (pov_index + 1) * sizeof(LONG) + (i - pov_index - 1);
+        if (i < axis_count)
+            value = scale_axis( values[i], impl->object_properties + i );
+        else if (i == pov_index)
+            value = values[pov_index];
+        else if (legacy)
+        {
+            unsigned int b = i - pov_index - 1;
+            if (b < 6) value = (state.Gamepad.wButtons & buttons[b]) ? 0x80 : 0;
+            else if (b == 6) value = state.Gamepad.bLeftTrigger > 30 ? 0x80 : 0;
+            else if (b == 7) value = state.Gamepad.bRightTrigger > 30 ? 0x80 : 0;
+            else value = (state.Gamepad.wButtons & buttons[b - 2]) ? 0x80 : 0;
+        }
+        else
+            value = (state.Gamepad.wButtons & buttons[i - 6]) ? 0x80 : 0;
+        if (i <= pov_index)
         {
             DWORD previous;
             memcpy( &previous, impl->device_state + offset, sizeof(previous) );
@@ -254,6 +306,7 @@ HRESULT nx_joystick_create_device( struct dinput *dinput, const GUID *guid, IDir
     unsigned int i;
 
     if (!IsEqualGUID( guid, &instance_guid ) && !IsEqualGUID( guid, &GUID_Joystick )) return DIERR_DEVICENOTREG;
+    if (nx_dinput_gamepad_mode() == 0) return DIERR_DEVICENOTREG;
     if (!get_state( NULL )) return DIERR_DEVICENOTREG;
     if (!(impl = calloc( 1, sizeof(*impl) ))) return DIERR_OUTOFMEMORY;
     dinput_device_init( &impl->base, &nx_joystick_vtbl, &instance_guid, dinput );
@@ -265,7 +318,8 @@ HRESULT nx_joystick_create_device( struct dinput *dinput, const GUID *guid, IDir
         IDirectInputDevice8_Release( &impl->base.IDirectInputDevice8W_iface );
         return hr;
     }
-    for (i = 0; i < 5; i++)
+    unsigned int axis_count = nx_dinput_gamepad_mode() == 2 ? 4 : 5;
+    for (i = 0; i < axis_count; i++)
     {
         impl->base.object_properties[i].logical_min = -32768;
         impl->base.object_properties[i].logical_max = 32767;

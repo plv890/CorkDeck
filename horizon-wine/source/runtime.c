@@ -759,6 +759,36 @@ static int runtime_four_cores;
 static int runtime_dxvk_hud;
 static char runtime_vkd3d_version[32];
 static char runtime_dxvk_version[32];
+int wine_nx_directx10_enabled = 1;
+int wine_nx_dinput_gamepad_mode = 1;
+int wine_nx_cursor_mode = 0;  /* 0 = auto, 1 = always show, 2 = always hide */
+
+static int parse_cursor_mode( const char *val )
+{
+    if (!val || !val[0]) return 0;
+    if (strcmp( val, "1" ) == 0 || strcasecmp( val, "show" ) == 0 || strcasecmp( val, "on" ) == 0) return 1;
+    if (strcmp( val, "2" ) == 0 || strcasecmp( val, "hide" ) == 0 || strcasecmp( val, "off" ) == 0) return 2;
+    return 0;
+}
+
+static int cursor_effective_visible( int game_visible )
+{
+    if (wine_nx_cursor_mode == 1) return 1;
+    if (wine_nx_cursor_mode == 2) return 0;
+    return !!game_visible;
+}
+
+static int parse_dinput_gamepad_mode( const char *val )
+{
+    if (!val || !val[0]) return 1;
+    if (strcmp( val, "0" ) == 0 || strcasecmp( val, "off" ) == 0 ||
+        strcasecmp( val, "false" ) == 0 || strcasecmp( val, "xinput" ) == 0)
+        return 0;
+    if (strcmp( val, "2" ) == 0 || strcasecmp( val, "legacy" ) == 0 ||
+        strcasecmp( val, "classic" ) == 0 || strcasecmp( val, "win7" ) == 0)
+        return 2;
+    return 1;
+}
 
 /* libdrm_nouveau's switch for CPU-cacheable pinned GPU memory, cleared by
  * sdmc:/switch/wine/gl-uncached.txt containing 1. */
@@ -912,7 +942,7 @@ int wine_nx_compositor_enabled(void)
         pthread_mutex_lock( &wine_nx_fb_mutex );
         x = (int)wine_nx_cursor.x;
         y = (int)wine_nx_cursor.y;
-        visible = wine_nx_cursor_visible;
+        visible = cursor_effective_visible( wine_nx_cursor_visible );
         pthread_mutex_unlock( &wine_nx_fb_mutex );
         wine_nx_compositor_cursor( x, y, visible );
     }
@@ -1058,10 +1088,11 @@ void wine_nx_fb_present(void)
         }
         if (wine_nx_fb_pending_bits)
         {
-            if (wine_nx_cursor_visible)
+            int draw_cur = cursor_effective_visible( wine_nx_cursor_visible );
+            if (draw_cur)
                 pointer_cursor_paint( &wine_nx_cursor, wine_nx_fb_pending_bits, wine_nx_fb_pending_stride, 1 );
             framebufferEnd( &wine_nx_fb );
-            if (wine_nx_cursor_visible)
+            if (draw_cur)
                 pointer_cursor_paint( &wine_nx_cursor, wine_nx_fb_pending_bits, wine_nx_fb_pending_stride, 0 );
             wine_nx_fb_pending_bits = NULL;
             wine_nx_fb_pending_stride = 0;
@@ -1084,7 +1115,7 @@ static void wine_nx_cursor_move( int x, int y )
     }
     x = (int)wine_nx_cursor.x;
     y = (int)wine_nx_cursor.y;
-    int visible = wine_nx_cursor_visible;
+    int visible = cursor_effective_visible( wine_nx_cursor_visible );
     pthread_mutex_unlock( &wine_nx_fb_mutex );
     wine_nx_compositor_cursor( x, y, visible );
 }
@@ -1100,8 +1131,30 @@ void wine_nx_cursor_show( int visible )
         wine_nx_cursor_moved = 1;  /* present the change */
     }
     int x = (int)wine_nx_cursor.x, y = (int)wine_nx_cursor.y;
+    int eff = cursor_effective_visible( wine_nx_cursor_visible );
     pthread_mutex_unlock( &wine_nx_fb_mutex );
-    wine_nx_compositor_cursor( x, y, visible );
+    wine_nx_compositor_cursor( x, y, eff );
+}
+
+/* Current software cursor state for direct OpenGL (winnx_opengl.c) and Vulkan
+ * (vulkan.c) swapchain overlays. Returns 1 when the arrow should be drawn. */
+int wine_nx_cursor_state( int *x, int *y, int *screen_w, int *screen_h )
+{
+    int vis, cx, cy, w, h;
+
+    pthread_mutex_lock( &wine_nx_fb_mutex );
+    vis = cursor_effective_visible( wine_nx_cursor_visible );
+    cx = (int)wine_nx_cursor.x;
+    cy = (int)wine_nx_cursor.y;
+    w = wine_nx_cursor.width > 0 ? wine_nx_cursor.width : 1280;
+    h = wine_nx_cursor.height > 0 ? wine_nx_cursor.height : 720;
+    pthread_mutex_unlock( &wine_nx_fb_mutex );
+    if (!vis) return 0;
+    if (x) *x = cx;
+    if (y) *y = cy;
+    if (screen_w) *screen_w = w;
+    if (screen_h) *screen_h = h;
+    return 1;
 }
 
 /* The floating keyboard (osk.c) draws its labels with the console's own font,
@@ -2520,13 +2573,18 @@ static RTL_USER_PROCESS_PARAMETERS *runtime_create_process_params( const char *t
         {
             char release_dir[96];
             size_t used = strlen( graphics_path );
-            if (dxvk.version[0] &&
+            if (wine_nx_directx10_enabled && dxvk.version[0] &&
                 dxvk_payload_has_d3d11( runtime_dxvk_source, RUNTIME_DIR, main_image_info.Machine, dxvk.version ) &&
                 launcher_dxvk_version_directory( main_image_info.Machine, runtime_dxvk_source, dxvk.version,
                                                  release_dir, sizeof(release_dir) ) &&
                 (size_t)snprintf( graphics_path + used, sizeof(graphics_path) - used, "C:\\%s;", release_dir )
                     < sizeof(graphics_path) - used)
                 log_line( "[DXVK] Direct3D 10/11 from C:\\%s beside the bundled d3d9", release_dir );
+            else if (!wine_nx_directx10_enabled)
+            {
+                graphics_path[used] = 0;
+                log_line( "[DXVK] DirectX 10 hidden by setting (directx10=0); DirectX 9 mode preferred" );
+            }
             else
             {
                 graphics_path[used] = 0;
@@ -2609,6 +2667,7 @@ static RTL_USER_PROCESS_PARAMETERS *runtime_create_process_params( const char *t
     chars += sizeof(runtime_environment) + 2 * strlen( graphics_path ) + strlen( dxvk_hud ) - 1;
     chars += fex_environment_size;
     chars += engine_environment_size;
+    chars += sizeof("WINE_NX_DINPUT_GAMEPAD=legacy");
     size = sizeof(*params) + chars * sizeof(WCHAR);
 
     if (!(params = calloc( 1, size ))) return NULL;
@@ -2656,6 +2715,18 @@ static RTL_USER_PROCESS_PARAMETERS *runtime_create_process_params( const char *t
     }
     for (i = 0; i < fex_environment_size; i++) *cursor++ = (unsigned char)fex_environment[i];
     for (i = 0; i < engine_environment_size; i++) *cursor++ = (unsigned char)engine_environment[i];
+    if (wine_nx_dinput_gamepad_mode == 0)
+    {
+        static const char dinput_off[] = "WINE_NX_DINPUT_GAMEPAD=0";
+        for (i = 0; i < sizeof(dinput_off); i++) *cursor++ = (unsigned char)dinput_off[i];
+        log_line( "[NXINPUT] DirectInput gamepad hidden (dinput-gamepad=0); XInput only" );
+    }
+    else if (wine_nx_dinput_gamepad_mode == 2)
+    {
+        static const char dinput_legacy[] = "WINE_NX_DINPUT_GAMEPAD=legacy";
+        for (i = 0; i < sizeof(dinput_legacy); i++) *cursor++ = (unsigned char)dinput_legacy[i];
+        log_line( "[NXINPUT] DirectInput gamepad mode: legacy (Z/Rz right stick, digital LT/RT)" );
+    }
     memset( engine_environment, 0, sizeof(engine_environment) );
     *cursor++ = 0;
     params->EnvironmentSize = (cursor - (WCHAR *)params->Environment) * sizeof(WCHAR);
@@ -5220,6 +5291,16 @@ int main( int argc, char **argv )
     {
         extern int wine_nx_xinput_vibration_enabled;
         wine_nx_xinput_vibration_enabled = wine_nx_config_bool( &runtime_config, "controller-vibration", 1 );
+        wine_nx_directx10_enabled = wine_nx_config_bool( &runtime_config, "directx10", 1 );
+        {
+            char dmode[32];
+            if (wine_nx_config_string_value( &runtime_config, "dinput-gamepad", dmode, sizeof(dmode) ))
+                wine_nx_dinput_gamepad_mode = parse_dinput_gamepad_mode( dmode );
+            else
+                wine_nx_dinput_gamepad_mode = wine_nx_config_bool( &runtime_config, "dinput-gamepad", 1 ) ? 1 : 0;
+            if (wine_nx_config_string_value( &runtime_config, "mouse-cursor", dmode, sizeof(dmode) ))
+                wine_nx_cursor_mode = parse_cursor_mode( dmode );
+        }
     }
     wine_nx_swkbd_auto_enabled = config_bool( "keyboard-on-text-focus", 1, "no-swkbd-auto.txt", 1 );
     log_line( "[INIT] on-screen keyboard opens on text focus: %s", wine_nx_swkbd_auto_enabled ? "yes" : "no" );
@@ -5431,6 +5512,15 @@ int main( int argc, char **argv )
         {
             runtime_profile_kv = kv;
             runtime_profile_read = 1;
+            {
+                char vbuf[16];
+                if (launcher_kv_get( &kv, "directx10", vbuf, sizeof(vbuf) ))
+                    wine_nx_directx10_enabled = strcmp( vbuf, "0" ) != 0 && strcasecmp( vbuf, "off" ) != 0;
+                if (launcher_kv_get( &kv, "dinput-gamepad", vbuf, sizeof(vbuf) ))
+                    wine_nx_dinput_gamepad_mode = parse_dinput_gamepad_mode( vbuf );
+                if (launcher_kv_get( &kv, "mouse-cursor", vbuf, sizeof(vbuf) ))
+                    wine_nx_cursor_mode = parse_cursor_mode( vbuf );
+            }
             launcher_settings_read( &kv, &settings );
             horizon_fast_sync_enabled = settings.fast_sync;
 #ifdef WINE_NX_FEX

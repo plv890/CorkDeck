@@ -150,6 +150,13 @@ static const struct app_setting_def defs[APP_SET_COUNT] =
                "Выключение убирает ожидание экрана, но может давать разрывы изображения. Генерация кадров "
                "всегда выводит в такт экрану." ) },
 
+    [APP_SET_DIRECTX10] = { APP_SET_DIRECTX10, APP_GROUP_GRAPHICS, APP_TYPE_SWITCH, "directx10", NULL, "directx10", 0, NULL, 1, 2, OFF_ON,
+        EN_RU( "DirectX 10", "DirectX 10" ),
+        EN_RU( "Allows games with both DirectX 9 and DirectX 10 executables to use DirectX 10.",
+               "Разрешает играм с режимами DirectX 9 и DirectX 10 выбирать DirectX 10." ),
+        EN_RU( "Off hides d3d10 DLLs so dual-mode launchers start the DirectX 9 version instead.",
+               "Выключено — скрывает d3d10 DLL, чтобы лаунчер игры запускал версию DirectX 9." ) },
+
     [APP_SET_UPSCALING] = { APP_SET_UPSCALING, APP_GROUP_GRAPHICS, APP_TYPE_CHOICE, "upscaling", "upscale", NULL, 0, NULL, 0, 3,
         { { NULL, "off", EN_RU( "Off (bilinear)", "Выкл (билинейное)" ) },
           { "fsr", "1", EN_RU( "FSR 1.0", "FSR 1.0" ) },
@@ -313,6 +320,36 @@ static const struct app_setting_def defs[APP_SET_COUNT] =
                "Передаёт вибрацию XInput из программы на вибромоторы Switch (Joy-Con и Pro Controller)." ),
         EN_RU( "Off disables controller vibration for the program while keeping XInput connected.",
                "Выключено — отключает вибрацию контроллера, сохраняя работу XInput." ) },
+
+    [APP_SET_DINPUT_GAMEPAD] = { APP_SET_DINPUT_GAMEPAD, APP_GROUP_INPUT, APP_TYPE_CHOICE, "dinput-gamepad", NULL, "dinput-gamepad", 0, NULL, 0, 3,
+        { { "1", "standard", EN_RU( "Standard (Xbox 360)", "Стандартный (Xbox 360)" ) },
+          { "0", "xinput", EN_RU( "XInput only", "Только XInput" ) },
+          { "legacy", "win7", EN_RU( "Legacy DirectInput (classic)", "Старый DirectInput (классика)" ) } },
+        EN_RU( "Gamepad mode", "Режим геймпада" ),
+        EN_RU( "How the Switch controller is presented to Windows games. Standard exposes both XInput and "
+               "an Xbox 360 DirectInput pad. XInput only hides DirectInput. Legacy DirectInput maps the right "
+               "stick to Z/Rz and triggers to digital buttons for older pre-Xbox 360 games.",
+               "Как контроллер Switch видится играм. Стандартный — XInput и DirectInput Xbox 360. "
+               "Только XInput — скрывает DirectInput. Старый DirectInput — классическая раскладка для "
+               "старых игр (правый стик на Z/Rz, курки LT/RT как кнопки)." ),
+        EN_RU( "Keep Standard globally; switch per title to XInput only for double-input conflicts or Legacy "
+               "DirectInput when sticks, camera or triggers behave erratically in older games.",
+               "Глобально лучше оставить Стандартный; включайте отдельно для старых игр при двойных "
+               "нажатиях (Только XInput) или сломанных стиках/курках (Старый DirectInput)." ) },
+
+    [APP_SET_MOUSE_CURSOR] = { APP_SET_MOUSE_CURSOR, APP_GROUP_INPUT, APP_TYPE_CHOICE, "mouse-cursor", NULL, "mouse-cursor", 0, NULL, 0, 3,
+        { { "auto", NULL, EN_RU( "Automatic", "Авто" ) },
+          { "show", "on", EN_RU( "Always show", "Всегда показывать" ) },
+          { "hide", "off", EN_RU( "Always hide", "Всегда скрывать" ) } },
+        EN_RU( "Mouse cursor", "Курсор мыши" ),
+        EN_RU( "Controls CorkDeck's software mouse arrow over the game (including OpenGL and Vulkan/DXVK). "
+               "Automatic follows the game's ShowCursor state.",
+               "Управляет программной стрелкой курсора CorkDeck поверх игры (включая OpenGL и Vulkan/DXVK). "
+               "«Авто» следует за тем, показывает ли курсор сама игра." ),
+        EN_RU( "Use Always show if a game relies on the system pointer and hides it by mistake; Always hide "
+               "if a game draws its own cursor and leaves the system arrow visible.",
+               "Включите «Всегда показывать», если курсор пропал в игре; «Всегда скрывать» — если игра "
+               "рисует свой курсор и стрелка мешает." ) },
 
     [APP_SET_DEVELOPER] = { APP_SET_DEVELOPER, APP_GROUP_DIAGNOSTICS, APP_TYPE_SWITCH, NULL, NULL, "developer-mode", 0, NULL, 0, 2, OFF_ON,
         EN_RU( "Developer mode", "Режим разработчика" ),
