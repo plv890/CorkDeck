@@ -2328,7 +2328,9 @@ static void put_process_string( WCHAR **cursor, UNICODE_STRING *string, const ch
 /* Minimal environment (sorted, NUL-separated; the literal's own terminator
  * ends the block). Console programs and Wine's DLLs look these up. The user
  * profile is where programs keep saves and settings, and where DXVK keeps
- * its shader cache (LOCALAPPDATA); its directories are made at start-up. */
+ * its shader cache (LOCALAPPDATA); its directories are made at start-up.
+ * SDL leaves XInput pads to its raw input driver unless told not to, and raw
+ * input does not list the Switch controller, so SDL games would see no pad. */
 static const char runtime_environment[] =
     "ALLUSERSPROFILE=C:\\ProgramData\0"
     "APPDATA=C:\\users\\steamuser\\AppData\\Roaming\0"
@@ -2341,6 +2343,7 @@ static const char runtime_environment[] =
     "PATH=C:\\windows\\system32;C:\\windows\0"
     "ProgramData=C:\\ProgramData\0"
     "PUBLIC=C:\\users\\Public\0"
+    "SDL_JOYSTICK_RAWINPUT=0\0"
     "SystemDrive=C:\0"
     "SystemRoot=C:\\windows\0"
     "TEMP=C:\\windows\\temp\0"
