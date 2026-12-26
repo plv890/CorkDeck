@@ -6459,6 +6459,9 @@ static unsigned int set_pending_write( HANDLE device )
 extern unsigned long long horizon_interrupt_time(void);
 /* Pages of a view read on demand, brought in before a write passes them on (horizon.c). */
 extern void horizon_touch_buffer( const void *buffer, size_t size );
+/* Named pipes that go both ways, and whether a read left some of its message (horizon.c). */
+extern int horizon_duplex_pipe_fd( int fd );
+extern int horizon_pipe_read_truncated( int fd );
 unsigned int wine_nx_file_reads;
 unsigned long long wine_nx_file_read_100ns;
 unsigned long long wine_nx_file_read_bytes;
@@ -6498,6 +6501,27 @@ NTSTATUS WINAPI NtReadFile( HANDLE handle, HANDLE event, PIO_APC_ROUTINE apc, vo
         return server_read_file( handle, event, apc, apc_user, io, buffer, length, offset, key );
 
     async_read = !(options & (FILE_SYNCHRONOUS_IO_ALERT | FILE_SYNCHRONOUS_IO_NONALERT));
+
+#ifdef __SWITCH__
+    /* One read is one message, or what bytes there are. Duplex pipes are never overlapped. */
+    if (type == FD_TYPE_CHAR && length && horizon_duplex_pipe_fd( unix_handle ))
+    {
+        if ((result = virtual_locked_read( unix_handle, buffer, length )) > 0)
+            status = horizon_pipe_read_truncated( unix_handle ) ? STATUS_BUFFER_OVERFLOW : STATUS_SUCCESS;
+        else
+            status = result ? errno_to_status( errno ) : STATUS_PIPE_BROKEN;
+        if (needs_close) close( unix_handle );
+        if (NT_ERROR( status ))
+        {
+            if (event) NtResetEvent( event, NULL );
+            return status;
+        }
+        set_sync_iosb( io, status, result, options );
+        if (event) NtSetEvent( event, NULL );
+        if (apc) NtQueueApcThread( GetCurrentThread(), (PNTAPCFUNC)apc, (ULONG_PTR)apc_user, iosb_ptr, 0 );
+        return status;
+    }
+#endif
 
     if (type == FD_TYPE_FILE)
     {

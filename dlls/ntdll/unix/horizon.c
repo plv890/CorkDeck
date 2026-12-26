@@ -434,6 +434,10 @@ struct horizon_pipe
     size_t head;
     size_t tail;
     size_t used;
+    unsigned int duplex;        /* one of the two channels of a duplex named pipe */
+    unsigned int messages;      /* each write is framed by its length */
+    unsigned int message_reads; /* the reader wants one message at a time, not bytes */
+    unsigned int message_left;  /* what is unread of the message being read */
     unsigned int read_waiters;  /* threads waiting in can_read, so only they are signaled */
     unsigned int write_waiters; /* threads waiting in can_write */
     unsigned int client_cores;  /* request pipes: the cores their client thread is pinned to */
@@ -446,6 +450,7 @@ struct horizon_pipe
 struct horizon_pipe_file
 {
     struct horizon_pipe *pipe;
+    struct horizon_pipe *outgoing; /* duplex only: pipe is then the incoming channel */
     int write_end;
 };
 
@@ -523,6 +528,9 @@ struct horizon_fd_queue
 #define HORIZON_REQ_IOCTL 138
 #define HORIZON_REQ_CREATE_NAMED_PIPE 140
 #define HORIZON_REQ_SET_NAMED_PIPE_INFO 141
+#define HORIZON_FSCTL_PIPE_LISTEN                   0x00110008u
+#define HORIZON_FSCTL_PIPE_PEEK                     0x0011400cu
+#define HORIZON_FSCTL_PIPE_GET_CONNECTION_ATTRIBUTE 0x00110030u
 #define HORIZON_REQ_CREATE_MAPPING 63
 #define HORIZON_REQ_OPEN_MAPPING 64
 #define HORIZON_REQ_GET_MAPPING_INFO 65
@@ -675,7 +683,11 @@ struct horizon_fd_queue
 #define HORIZON_STATUS_SHARING_VIOLATION 0xc0000043u
 #define HORIZON_STATUS_INSTANCE_NOT_AVAILABLE 0xc00000abu
 #define HORIZON_STATUS_PIPE_NOT_AVAILABLE 0xc00000acu
+#define HORIZON_STATUS_INVALID_PIPE_STATE 0xc00000adu
+#define HORIZON_STATUS_ILLEGAL_FUNCTION 0xc00000afu
 #define HORIZON_STATUS_PIPE_DISCONNECTED 0xc00000b0u
+#define HORIZON_STATUS_PIPE_CONNECTED 0xc00000b2u
+#define HORIZON_STATUS_PIPE_BROKEN 0xc000014bu
 #define HORIZON_STATUS_NOT_IMPLEMENTED 0xc0000002u
 #define HORIZON_STATUS_INVALID_HANDLE 0xc0000008u
 #define HORIZON_STATUS_NOT_MAPPED_VIEW 0xc0000019u
@@ -3346,6 +3358,8 @@ struct horizon_server_object
     int file_shared;                /* opened by create_file, whose sharing mode is known */
     int file_is_dir;
     unsigned int pipe_flags;
+    unsigned int pipe_maxinstances;
+    unsigned int pipe_server_pid, pipe_client_pid;
     unsigned int dir_enum_index;
     int dir_queried;                /* a directory query has run on this handle */
     char *dir_mask;
@@ -4013,6 +4027,13 @@ static struct horizon_pipe *horizon_pipe_from_fd( int fd )
     return file ? file->pipe : NULL;
 }
 
+int horizon_duplex_pipe_fd( int fd )
+{
+    struct horizon_pipe *pipe = horizon_pipe_from_fd( fd );
+
+    return pipe && pipe->duplex;
+}
+
 void horizon_pin_current_thread( ULONG_PTR requested_mask )
 {
     extern int wine_nx_thread_distributed_hints( void ) __attribute__((weak));
@@ -4262,19 +4283,12 @@ static void horizon_pipe_release( struct horizon_pipe *pipe )
     if (destroy) horizon_pipe_destroy( pipe );
 }
 
-static int horizon_pipe_close_r( struct _reent *r, void *fdptr )
+static void horizon_pipe_close_end( struct horizon_pipe *pipe, int writer )
 {
-    struct horizon_pipe_file *file = *(struct horizon_pipe_file **)fdptr;
-    struct horizon_pipe *pipe;
-
-    (void)r;
-    if (!file) return 0;
-
     struct horizon_server_connection *resume = NULL;
 
-    pipe = file->pipe;
     pthread_mutex_lock( &pipe->mutex );
-    if (file->write_end)
+    if (writer)
     {
         pipe->write_open = 0;
         /* The connection's server thread ends it when it sees the pipe closed. */
@@ -4287,9 +4301,20 @@ static int horizon_pipe_close_r( struct _reent *r, void *fdptr )
     pthread_mutex_unlock( &pipe->mutex );
     if (resume) horizon_server_resume( resume );
 
+    horizon_pipe_release( pipe );
+}
+
+static int horizon_pipe_close_r( struct _reent *r, void *fdptr )
+{
+    struct horizon_pipe_file *file = *(struct horizon_pipe_file **)fdptr;
+
+    (void)r;
+    if (!file) return 0;
+    /* Never acquire both channel mutexes together, even on simultaneous close. */
+    horizon_pipe_close_end( file->pipe, file->write_end );
+    if (file->outgoing) horizon_pipe_close_end( file->outgoing, 1 );
     free( file );
     *(struct horizon_pipe_file **)fdptr = NULL;
-    horizon_pipe_release( pipe );
     return 0;
 }
 
@@ -4324,6 +4349,91 @@ static void horizon_cond_wait_quit( pthread_cond_t *cond, pthread_mutex_t *mutex
     }
 }
 
+/* A message goes in under one lock, its length first, so that a reader never
+ * sees part of one. */
+static ssize_t horizon_pipe_message_write( struct _reent *r, struct horizon_pipe *pipe,
+                                           const char *ptr, size_t len )
+{
+    uint32_t size = len;
+
+    if (!len) /* an empty message cannot be told from the end of the pipe */
+    {
+        horizon_set_reent_errno( r, EOPNOTSUPP );
+        return -1;
+    }
+    if (len > HORIZON_PIPE_BUFFER_SIZE - sizeof(size))
+    {
+        horizon_set_reent_errno( r, EMSGSIZE );
+        return -1;
+    }
+    pthread_mutex_lock( &pipe->mutex );
+    while (pipe->read_open && HORIZON_PIPE_BUFFER_SIZE - pipe->used < len + sizeof(size))
+        horizon_cond_wait_quit( &pipe->can_write, &pipe->mutex );
+    if (!pipe->read_open)
+    {
+        pthread_mutex_unlock( &pipe->mutex );
+        horizon_set_reent_errno( r, EPIPE );
+        return -1;
+    }
+    for (unsigned int i = 0; i < sizeof(size); i++)
+    {
+        pipe->buffer[pipe->tail] = (unsigned char)(size >> (8*i));
+        pipe->tail = (pipe->tail + 1) % HORIZON_PIPE_BUFFER_SIZE;
+    }
+    size_t first = min( len, HORIZON_PIPE_BUFFER_SIZE - pipe->tail );
+    memcpy( pipe->buffer + pipe->tail, ptr, first );
+    memcpy( pipe->buffer, ptr + first, len - first );
+    pipe->tail = (pipe->tail + len) % HORIZON_PIPE_BUFFER_SIZE;
+    pipe->used += len + sizeof(size);
+    pthread_cond_signal( &pipe->can_read );
+    pthread_mutex_unlock( &pipe->mutex );
+    return len;
+}
+
+/* Consume at most one message with the channel mutex held. */
+static size_t horizon_pipe_message_take( struct horizon_pipe *pipe, char *ptr, size_t len )
+{
+    if (!pipe->message_left)
+    {
+        for (unsigned int i = 0; i < sizeof(uint32_t); i++)
+        {
+            pipe->message_left |= (uint32_t)pipe->buffer[pipe->head] << (8*i);
+            pipe->head = (pipe->head + 1) % HORIZON_PIPE_BUFFER_SIZE;
+        }
+        pipe->used -= sizeof(uint32_t);
+    }
+    len = min( len, pipe->message_left );
+    size_t first = min( len, HORIZON_PIPE_BUFFER_SIZE - pipe->head );
+    memcpy( ptr, pipe->buffer + pipe->head, first );
+    memcpy( ptr + first, pipe->buffer, len - first );
+    pipe->head = (pipe->head + len) % HORIZON_PIPE_BUFFER_SIZE;
+    pipe->used -= len;
+    pipe->message_left -= len;
+    if (pipe->used) pthread_cond_signal( &pipe->can_read );
+    pthread_cond_broadcast( &pipe->can_write );
+    return len;
+}
+
+/* Whether the calling thread's last message read left some of the message. */
+static __thread int horizon_pipe_truncated;
+
+static ssize_t horizon_pipe_message_read( struct horizon_pipe *pipe, char *ptr, size_t len )
+{
+    size_t total = 0;
+
+    pthread_mutex_lock( &pipe->mutex );
+    while (pipe->write_open && !pipe->used)
+        horizon_cond_wait_quit( &pipe->can_read, &pipe->mutex );
+    while (pipe->used && total < len)
+    {
+        total += horizon_pipe_message_take( pipe, ptr + total, len - total );
+        if (pipe->message_reads) break;
+    }
+    horizon_pipe_truncated = pipe->message_reads && pipe->message_left;
+    pthread_mutex_unlock( &pipe->mutex );
+    return total;
+}
+
 static ssize_t horizon_pipe_write_r( struct _reent *r, void *fdptr, const char *ptr, size_t len )
 {
     struct horizon_server_connection *resume;
@@ -4332,14 +4442,15 @@ static ssize_t horizon_pipe_write_r( struct _reent *r, void *fdptr, const char *
     unsigned int wake;
     size_t total = 0;
 
-    if (!file || !file->write_end)
+    if (!file || (!file->write_end && !file->outgoing))
     {
         horizon_set_reent_errno( r, EBADF );
         return -1;
     }
+    pipe = file->outgoing ? file->outgoing : file->pipe;
+    if (pipe->messages) return horizon_pipe_message_write( r, pipe, ptr, len );
     if (!len) return 0;
 
-    pipe = file->pipe;
     pthread_mutex_lock( &pipe->mutex );
     while (total < len)
     {
@@ -4399,11 +4510,15 @@ static ssize_t horizon_pipe_read_r( struct _reent *r, void *fdptr, char *ptr, si
     if (!len) return 0;
 
     pipe = file->pipe;
+    if (pipe->messages) return horizon_pipe_message_read( pipe, ptr, len );
     pthread_mutex_lock( &pipe->mutex );
     while (total < len)
     {
         size_t chunk;
 
+        /* A duplex pipe returns what there is. The others, which carry Wine's
+         * own requests too, wait for all that was asked for. */
+        if (file->outgoing && total && !pipe->used) break;
         if (pipe->write_open && !pipe->used && wine_nx_wait_begin) wine_nx_wait_begin(pipe, 0, 2);
         while (pipe->write_open && !pipe->used)
         {
@@ -4467,28 +4582,8 @@ static int horizon_pipe_install_device(void)
     return horizon_pipe_device;
 }
 
-int horizon_pipe( int fd[2] )
+static void horizon_pipe_init_channel( struct horizon_pipe *pipe )
 {
-    struct horizon_pipe_file *read_file = NULL;
-    struct horizon_pipe_file *write_file = NULL;
-    struct horizon_pipe *pipe = NULL;
-    int dev;
-
-    fd[0] = -1;
-    fd[1] = -1;
-
-    if ((dev = horizon_pipe_install_device()) == -1) return -1;
-    if (!(pipe = calloc( 1, sizeof(*pipe) )) ||
-        !(read_file = calloc( 1, sizeof(*read_file) )) ||
-        !(write_file = calloc( 1, sizeof(*write_file) )))
-    {
-        free( write_file );
-        free( read_file );
-        free( pipe );
-        errno = ENOMEM;
-        return -1;
-    }
-
     pthread_mutex_init( &pipe->mutex, NULL );
     pthread_cond_init( &pipe->can_read, NULL );
     pthread_cond_init( &pipe->can_write, NULL );
@@ -4496,11 +4591,47 @@ int horizon_pipe( int fd[2] )
     pipe->refs = 2;
     pipe->read_open = 1;
     pipe->write_open = 1;
+}
 
+/* One channel, read at fd[0] and written at fd[1], or with duplex one each way. */
+static int horizon_pipe_pair( int fd[2], int duplex, int messages )
+{
+    struct horizon_pipe_file *read_file = NULL;
+    struct horizon_pipe_file *write_file = NULL;
+    struct horizon_pipe *pipe = NULL, *reverse = NULL;
+    int dev;
+
+    fd[0] = -1;
+    fd[1] = -1;
+
+    if ((dev = horizon_pipe_install_device()) == -1) return -1;
+    if (!(pipe = calloc( 1, sizeof(*pipe) )) ||
+        (duplex && !(reverse = calloc( 1, sizeof(*reverse) ))) ||
+        !(read_file = calloc( 1, sizeof(*read_file) )) ||
+        !(write_file = calloc( 1, sizeof(*write_file) )))
+    {
+        free( write_file );
+        free( read_file );
+        free( reverse );
+        free( pipe );
+        errno = ENOMEM;
+        return -1;
+    }
+
+    horizon_pipe_init_channel( pipe );
+    pipe->messages = pipe->message_reads = messages;
+    if (reverse)
+    {
+        horizon_pipe_init_channel( reverse );
+        pipe->duplex = reverse->duplex = 1;
+        reverse->messages = reverse->message_reads = messages;
+    }
     read_file->pipe = pipe;
     read_file->write_end = 0;
-    write_file->pipe = pipe;
-    write_file->write_end = 1;
+    read_file->outgoing = reverse;
+    write_file->pipe = reverse ? reverse : pipe;
+    write_file->outgoing = reverse ? pipe : NULL;
+    write_file->write_end = !reverse;
 
     if ((fd[0] = __alloc_handle( dev )) == -1)
         goto fail;
@@ -4515,14 +4646,33 @@ int horizon_pipe( int fd[2] )
     return 0;
 
 fail:
-    if (fd[0] != -1) close( fd[0] );
-    else if (pipe) horizon_pipe_release( pipe );
-    if (fd[1] != -1) close( fd[1] );
-    else if (pipe) horizon_pipe_release( pipe );
+    for (int i = 0; i < 2; i++)
+    {
+        if (fd[i] != -1) close( fd[i] );
+        else
+        {
+            horizon_pipe_release( pipe );
+            if (reverse) horizon_pipe_release( reverse );
+        }
+        fd[i] = -1;
+    }
     free( write_file );
     free( read_file );
     errno = EMFILE;
     return -1;
+}
+
+/* Whether this thread's last read of a duplex pipe took part of a message. */
+int horizon_pipe_read_truncated( int fd )
+{
+    struct horizon_pipe *pipe = horizon_pipe_from_fd( fd );
+
+    return pipe && pipe->messages && horizon_pipe_truncated;
+}
+
+int horizon_pipe( int fd[2] )
+{
+    return horizon_pipe_pair( fd, 0, 0 );
 }
 
 static void horizon_fd_queue_push( struct horizon_fd_queue *queue, int fd, unsigned int handle,
@@ -12988,6 +13138,25 @@ static struct horizon_server_object *horizon_server_find_named_pipe_locked(
     return connected;
 }
 
+/* Wine's server/named_pipe.c counts instances, not duplicated handles. */
+static int horizon_pipe_instance_available( struct horizon_server_object *first,
+                                         const unsigned char *name, unsigned int size )
+{
+    unsigned int count = 1;
+    if (first->pipe_maxinstances == 0xffffffffu) return 1;
+    if (first->pipe_maxinstances <= 1) return 0;
+    for (struct horizon_server_handle_entry *h = horizon_server_handles; h; h = h->next)
+    {
+        struct horizon_server_handle_entry *prev;
+        if (h->object == first || h->object->type != HORIZON_SERVER_OBJECT_NAMED_PIPE ||
+            !(h->object->pipe_flags & HORIZON_NAMED_PIPE_SERVER_END) ||
+            !horizon_named_pipe_name_equal( h->object, name, size )) continue;
+        for (prev = horizon_server_handles; prev != h && prev->object != h->object; prev = prev->next) {}
+        if (prev == h && ++count >= first->pipe_maxinstances) return 0;
+    }
+    return 1;
+}
+
 static int horizon_server_handle_create_named_pipe( struct horizon_server_connection *connection,
                                                     const unsigned char *message,
                                                     const unsigned char *data, unsigned int data_size )
@@ -12996,7 +13165,10 @@ static int horizon_server_handle_create_named_pipe( struct horizon_server_connec
     struct horizon_create_named_pipe_reply reply;
     struct horizon_server_handle_entry *entry = NULL;
     struct horizon_object_name name;
+    struct horizon_server_object *existing;
     unsigned int access;
+    int duplex = request->sharing == (FILE_SHARE_READ | FILE_SHARE_WRITE);
+    int messages = !!(request->flags & HORIZON_NAMED_PIPE_MESSAGE_STREAM_WRITE);
     int fd[2] = {-1, -1};
 
     memset( &reply, 0, sizeof(reply) );
@@ -13004,32 +13176,40 @@ static int horizon_server_handle_create_named_pipe( struct horizon_server_connec
     access = horizon_file_map_access( request->access );
     if (!reply.header.error && (!name.name_len || (name.name_len & 1) || !request->access ||
         !request->maxinstances || !request->sharing || (request->sharing & ~3u) ||
-        request->sharing == 3 ||
+        (duplex && !messages && (request->flags & HORIZON_NAMED_PIPE_MESSAGE_STREAM_READ)) ||
         (request->disposition != FILE_OPEN && request->disposition != FILE_CREATE &&
          request->disposition != FILE_OPEN_IF)))
         reply.header.error = HORIZON_STATUS_INVALID_PARAMETER;
     if (!reply.header.error &&
-        (request->maxinstances != 1 ||
+        (duplex ? request->flags & ~(HORIZON_NAMED_PIPE_MESSAGE_STREAM_WRITE |
+                                     HORIZON_NAMED_PIPE_MESSAGE_STREAM_READ) :
+         request->maxinstances != 1 ||
          request->flags & (HORIZON_NAMED_PIPE_MESSAGE_STREAM_WRITE |
                            HORIZON_NAMED_PIPE_MESSAGE_STREAM_READ |
                            HORIZON_NAMED_PIPE_NONBLOCKING_MODE)))
         reply.header.error = HORIZON_STATUS_NOT_SUPPORTED;
+    /* Overlapped pipes would need reads and listens that can be cancelled. */
     if (!reply.header.error && !(request->options & (0x10u | 0x20u)))
         reply.header.error = HORIZON_STATUS_NOT_SUPPORTED;
-    if (!reply.header.error && request->sharing == FILE_SHARE_WRITE && !(access & FILE_READ_DATA))
+    if (!reply.header.error && (request->sharing & FILE_SHARE_WRITE) && !(access & FILE_READ_DATA))
         reply.header.error = HORIZON_STATUS_ACCESS_DENIED;
-    if (!reply.header.error && request->sharing == FILE_SHARE_READ && !(access & FILE_WRITE_DATA))
+    if (!reply.header.error && (request->sharing & FILE_SHARE_READ) && !(access & FILE_WRITE_DATA))
         reply.header.error = HORIZON_STATUS_ACCESS_DENIED;
-    if (!reply.header.error && horizon_pipe( fd ) == -1)
+    if (!reply.header.error && horizon_pipe_pair( fd, duplex, messages ) == -1)
         reply.header.error = horizon_server_errno_status( errno );
 
     if (!reply.header.error)
     {
         pthread_mutex_lock( &horizon_server_objects_mutex );
-        if (horizon_server_find_named_pipe_locked( name.name, name.name_len ))
-            reply.header.error = request->disposition == FILE_CREATE ? HORIZON_STATUS_ACCESS_DENIED :
-                                 HORIZON_STATUS_INSTANCE_NOT_AVAILABLE;
-        else if (request->disposition == FILE_OPEN)
+        existing = horizon_server_find_named_pipe_locked( name.name, name.name_len );
+        if (existing && request->disposition == FILE_CREATE)
+            reply.header.error = HORIZON_STATUS_ACCESS_DENIED;
+        else if (existing && !horizon_pipe_instance_available( existing, name.name, name.name_len ))
+            reply.header.error = HORIZON_STATUS_INSTANCE_NOT_AVAILABLE;
+        else if (existing && (existing->file_sharing != request->sharing ||
+                 ((existing->pipe_flags ^ request->flags) & HORIZON_NAMED_PIPE_MESSAGE_STREAM_WRITE)))
+            reply.header.error = HORIZON_STATUS_ACCESS_DENIED;
+        else if (!existing && request->disposition == FILE_OPEN)
             reply.header.error = HORIZON_STATUS_OBJECT_NAME_NOT_FOUND;
         else if (!(entry = horizon_server_create_handle_locked( HORIZON_SERVER_OBJECT_NAMED_PIPE )))
             reply.header.error = HORIZON_STATUS_NO_MEMORY;
@@ -13052,18 +13232,41 @@ static int horizon_server_handle_create_named_pipe( struct horizon_server_connec
                 entry->object->file_fd = fd[1];
                 entry->object->file_peer_fd = fd[0];
             }
+            if (messages)
+            {
+                /* The server reads as it asked to; a client reads bytes until it
+                 * asks for messages (SetNamedPipeHandleState). */
+                horizon_pipe_from_fd( entry->object->file_fd )->message_reads =
+                    !!(request->flags & HORIZON_NAMED_PIPE_MESSAGE_STREAM_READ);
+                horizon_pipe_from_fd( entry->object->file_peer_fd )->message_reads = 0;
+            }
             fd[0] = fd[1] = -1;
             entry->object->file_access = access;
             entry->object->file_options = request->options;
             entry->object->file_sharing = request->sharing;
             entry->object->pipe_flags = request->flags | HORIZON_NAMED_PIPE_SERVER_END;
+            entry->object->pipe_maxinstances = existing ? existing->pipe_maxinstances : request->maxinstances;
+            entry->object->pipe_server_pid = connection->pid;
             reply.handle = entry->handle;
-            reply.created = 1;
+            reply.created = !existing;
         }
         pthread_mutex_unlock( &horizon_server_objects_mutex );
     }
     if (fd[0] != -1) close( fd[0] );
     if (fd[1] != -1) close( fd[1] );
+    if (duplex)
+    {
+        static unsigned int traces;
+
+        if (__atomic_fetch_add( &traces, 1, __ATOMIC_RELAXED ) < 16)
+        {
+            char line[128];
+
+            snprintf( line, sizeof(line), "[PIPE] duplex flags=%#x options=%#x instances=%u status=%08x",
+                      request->flags, request->options, request->maxinstances, reply.header.error );
+            wine_nx_runtime_trace( line );
+        }
+    }
     return horizon_server_write_reply( connection->reply_fd, &reply, sizeof(reply), NULL, 0 );
 }
 
@@ -13073,6 +13276,7 @@ static int horizon_server_handle_set_named_pipe_info( struct horizon_server_conn
     const struct horizon_set_named_pipe_info_request *request = (const void *)message;
     struct horizon_server_reply_header reply = {0};
     struct horizon_server_handle_entry *entry;
+    struct horizon_pipe *pipe;
 
     pthread_mutex_lock( &horizon_server_objects_mutex );
     entry = horizon_server_find_handle_locked( request->handle );
@@ -13082,6 +13286,21 @@ static int horizon_server_handle_set_named_pipe_info( struct horizon_server_conn
     else if (request->flags & ~(HORIZON_NAMED_PIPE_MESSAGE_STREAM_READ |
                                 HORIZON_NAMED_PIPE_NONBLOCKING_MODE))
         reply.error = HORIZON_STATUS_INVALID_PARAMETER;
+    else if ((pipe = horizon_pipe_from_fd( entry->object->file_fd )) && pipe->duplex)
+    {
+        if (request->flags & HORIZON_NAMED_PIPE_NONBLOCKING_MODE)
+            reply.error = HORIZON_STATUS_NOT_SUPPORTED;
+        else if (request->flags && !pipe->messages)
+            reply.error = HORIZON_STATUS_INVALID_PARAMETER;
+        else
+        {
+            pthread_mutex_lock( &pipe->mutex );
+            pipe->message_reads = !!request->flags;
+            pthread_mutex_unlock( &pipe->mutex );
+            entry->object->pipe_flags &= ~HORIZON_NAMED_PIPE_MESSAGE_STREAM_READ;
+            entry->object->pipe_flags |= request->flags;
+        }
+    }
     else if (request->flags) reply.error = HORIZON_STATUS_NOT_SUPPORTED;
     else entry->object->pipe_flags &= HORIZON_NAMED_PIPE_SERVER_END;
     pthread_mutex_unlock( &horizon_server_objects_mutex );
@@ -13138,6 +13357,10 @@ static int horizon_server_handle_open_file_object( struct horizon_server_connect
                      ((access & (FILE_WRITE_DATA | FILE_APPEND_DATA)) &&
                       !(pipe->file_sharing & FILE_SHARE_WRITE)))
                 reply.header.error = HORIZON_STATUS_ACCESS_DENIED;
+            /* An overlapped read of a duplex pipe would block its caller. */
+            else if (pipe->file_sharing == (FILE_SHARE_READ | FILE_SHARE_WRITE) &&
+                     !(request->options & (0x10u | 0x20u)))
+                reply.header.error = HORIZON_STATUS_NOT_SUPPORTED;
             else if (!(entry = horizon_server_create_handle_locked( HORIZON_SERVER_OBJECT_NAMED_PIPE )))
                 reply.header.error = HORIZON_STATUS_NO_MEMORY;
             else
@@ -13147,7 +13370,9 @@ static int horizon_server_handle_open_file_object( struct horizon_server_connect
                 entry->object->file_access = access;
                 entry->object->file_options = request->options;
                 entry->object->file_sharing = pipe->file_sharing;
-                entry->object->pipe_flags = pipe->pipe_flags & ~HORIZON_NAMED_PIPE_SERVER_END;
+                entry->object->pipe_flags = pipe->pipe_flags & HORIZON_NAMED_PIPE_MESSAGE_STREAM_WRITE;
+                entry->object->pipe_server_pid = pipe->pipe_server_pid;
+                entry->object->pipe_client_pid = pipe->pipe_client_pid = connection->pid;
                 reply.handle = entry->handle;
             }
         }
@@ -13842,6 +14067,8 @@ static int horizon_server_handle_nsi_ioctl( struct horizon_server_connection *co
     return result;
 }
 
+#include "horizon_pipe_query.h"
+
 static int horizon_server_handle_ioctl( struct horizon_server_connection *connection,
                                         const unsigned char *message,
                                         const unsigned char *data, unsigned int data_size )
@@ -13863,6 +14090,35 @@ static int horizon_server_handle_ioctl( struct horizon_server_connection *connec
 
     switch (request->code)
     {
+    case HORIZON_FSCTL_PIPE_LISTEN:
+    case HORIZON_FSCTL_PIPE_PEEK:
+    case HORIZON_FSCTL_PIPE_GET_CONNECTION_ATTRIBUTE:
+    {
+        struct horizon_server_handle_entry *entry;
+        unsigned char *buffer = out;
+        int result;
+
+        /* A peek can return as much as the pipe holds. */
+        out_max = min( request->header.reply_size, HORIZON_PIPE_BUFFER_SIZE + 16u );
+        if (out_max > sizeof(out) && !(buffer = malloc( out_max )))
+        {
+            status = HORIZON_STATUS_NO_MEMORY;
+            break;
+        }
+        pthread_mutex_lock( &horizon_server_objects_mutex );
+        if (!(entry = horizon_server_find_handle_locked( handle ))) status = HORIZON_STATUS_INVALID_HANDLE;
+        else status = horizon_pipe_query_locked( entry->object, request->code, data, data_size,
+                                                 buffer, out_max, &out_size );
+        pthread_mutex_unlock( &horizon_server_objects_mutex );
+        horizon_server_ioctl_done( connection->tid, &request->async, status, out_size );
+        reply.header.error = status;
+        reply.header.reply_size = out_size;
+        result = horizon_server_write_reply( connection->reply_fd, &reply, sizeof(reply),
+                                             out_size ? buffer : NULL, out_size );
+        if (buffer != out) free( buffer );
+        return result;
+    }
+
     case HORIZON_IOCTL_AFD_WINE_CREATE:
         status = horizon_sock_ioctl_create( handle, data, data_size );
         break;
