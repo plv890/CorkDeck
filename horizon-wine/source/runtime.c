@@ -2025,10 +2025,20 @@ int wine_nx_note_child_program( const char *unix_name, const WCHAR *command, uns
     int taken;
 
     char args[sizeof(chain_child_args)] = "";
+    const char *leaf;
     unsigned int i = 0, n = 0;
     int quoted = 0;
 
     if (!unix_name || !unix_name[0] || unix_name[1] == ':' || strlen( unix_name ) >= sizeof(chain_child)) return 0;
+    /* A crash reporter only runs beside the program that starts it. Say it has
+     * ended already, and do not keep it as the program to run next. */
+    leaf = strrchr( unix_name, '/' );
+    leaf = leaf ? leaf + 1 : unix_name;
+    if (!strcasecmp( leaf, "crashpad_handler.exe" ) || !strcasecmp( leaf, "crashpad_handler_64.exe" ))
+    {
+        log_line( "[CHAIN] skipped the crash reporter %s", leaf );
+        return 1;
+    }
     /* Past the program's own name, quoted or not, are its arguments. Text that
      * is not plain is not carried over rather than carried over wrongly. */
     for (; command && i < chars && (quoted || (command[i] != ' ' && command[i] != '\t')); i++)
